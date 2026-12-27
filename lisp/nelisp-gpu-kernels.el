@@ -970,7 +970,13 @@ X = silu(A) * B as `silu-mul' does.  A thread only reads back its own words."
                        (store-shared ZB lid bz))
                      (barrier)
                      (declare z :float 0.0)
-                     (for (d 0 nb) (set z (+ z (aref-shared ZB d))))
+                     ;; Short rows sum key by key, as `gqa-rows-softmax' and
+                     ;; `decode-gqa-softmax' do; long ones by blocks.
+                     (when (> maxseq 512)
+                       (for (d 0 nb) (set z (+ z (aref-shared ZB d)))))
+                     (when (<= maxseq 512)
+                       (when (< lid hd)
+                         (for (f 0 len) (set z (+ z (aref-shared SS f))))))
                      (when (< lid hd)
                        (declare sum :float 0.0)
                        (for (i 0 len)
