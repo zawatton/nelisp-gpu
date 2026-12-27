@@ -97,6 +97,7 @@
                              embed-rows-int8 rope-half-rows cache-append-rows
                              gqa-rows-scores gqa-rows-context
                              pack-split-rows linear-int8-split-rows linear-int8-split-tile pick-row
+                             split-to-block linear-int8-block-tile
                              gqa-rows-softmax gqa-block-max gqa-block-exp
                              gqa-block-norm
                              pack-act-block
