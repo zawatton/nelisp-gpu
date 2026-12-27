@@ -16,6 +16,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "vkfeatures.h"
 
 #define VK_CHECK(x) do{VkResult _r=(x);if(_r!=VK_SUCCESS){\
  fprintf(stderr,"VK %d %s:%d\n",_r,__FILE__,__LINE__);exit(2);}}while(0)
@@ -59,7 +60,7 @@ int main(int argc,char**argv){
  float prio=1;VkDeviceQueueCreateInfo qci={VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
  qci.queueFamilyIndex=cq;qci.queueCount=1;qci.pQueuePriorities=&prio;
  VkDeviceCreateInfo dci={VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};dci.queueCreateInfoCount=1;dci.pQueueCreateInfos=&qci;
- VkDevice dev;VK_CHECK(vkCreateDevice(pd,&dci,NULL,&dev));VkQueue q;vkGetDeviceQueue(dev,cq,0,&q);
+ VkDevice dev;int has_dot;VK_CHECK(vkx_create_device(pd,&dci,&dev,&has_dot));VkQueue q;vkGetDeviceQueue(dev,cq,0,&q);
 
  VkBuffer*buf=malloc(nbuf*sizeof(VkBuffer));VkDeviceMemory*mem=malloc(nbuf*sizeof(VkDeviceMemory));
  size_t off=0;
@@ -78,6 +79,8 @@ int main(int argc,char**argv){
  FILE*sf=fopen(spvp,"rb");if(!sf){fprintf(stderr,"open %s\n",spvp);return 2;}
  fseek(sf,0,SEEK_END);long ssz=ftell(sf);fseek(sf,0,SEEK_SET);
  uint32_t*spv=malloc(ssz);if(fread(spv,1,ssz,sf)!=(size_t)ssz)return 2;fclose(sf);
+ if(!has_dot&&vkx_needs_dot(spv,(size_t)ssz/4)){
+  fprintf(stderr,"vkrun: kernel needs shaderIntegerDotProduct, which this device lacks\n");return 2;}
  VkShaderModuleCreateInfo smci={VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};smci.codeSize=ssz;smci.pCode=spv;
  VkShaderModule sm;VK_CHECK(vkCreateShaderModule(dev,&smci,NULL,&sm));
 

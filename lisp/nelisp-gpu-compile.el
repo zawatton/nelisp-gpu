@@ -306,7 +306,7 @@ disagreed by 7.7e+30 on a real one."
    ((eq (car-safe e) 'sdot)               ; OpSDot of two 4x8-bit-packed uint32 -> int32
     (let* ((a (nelisp-gpu--lower (nth 1 e))) (b (nelisp-gpu--lower (nth 2 e)))
            (id (nelisp-gpu--newid)))
-      (nelisp-gpu--emit 4450 (list (nelisp-gpu--type :int) id (car a) (car b) 1)) ; PackedVectorFormat4x8Bit
+      (nelisp-gpu--emit 4450 (list (nelisp-gpu--type :int) id (car a) (car b) 0)) ; PackedVectorFormat4x8Bit
       (cons id :int)))
    ((eq (car-safe e) 'bitcast-f)          ; reinterpret a uint32's bits as a float (OpBitcast)
     ;; The inverse of `bitcast-u', and needed for the same reason: a buffer of
@@ -341,15 +341,23 @@ disagreed by 7.7e+30 on a real one."
 (defvar nelisp-gpu--wgid)   ; WorkgroupId builtin var id
 (defvar nelisp-gpu--shared) ; alist NAME -> workgroup array var id
 
-(defun nelisp-gpu--store-local (name val-id)
-  (nelisp-gpu--emit 62 (list (cadr (assq name nelisp-gpu--env)) val-id)))
+(defun nelisp-gpu--store-local (name val)
+  "Store VAL, an (ID . TYPE) pair, in local NAME, matching its signedness."
+  (let ((id (car val))
+        (var (cdr (assq name nelisp-gpu--env))))
+    ;; OpStore wants identical types; integer literals lower as uint.
+    (when (member (list (cdr var) (cdr val)) '((:int :uint) (:uint :int)))
+      (let ((new (nelisp-gpu--newid)))
+        (nelisp-gpu--emit 124 (list (nelisp-gpu--type (cdr var)) new id))
+        (setq id new)))
+    (nelisp-gpu--emit 62 (list (car var) id))))
 
 (defun nelisp-gpu--lower-stmt (s)
   (pcase (car s)
     (`declare
-     (nelisp-gpu--store-local (nth 1 s) (car (nelisp-gpu--lower (nth 3 s)))))
+     (nelisp-gpu--store-local (nth 1 s) (nelisp-gpu--lower (nth 3 s))))
     (`set
-     (nelisp-gpu--store-local (nth 1 s) (car (nelisp-gpu--lower (nth 2 s)))))
+     (nelisp-gpu--store-local (nth 1 s) (nelisp-gpu--lower (nth 2 s))))
     (`store
      (let* ((tgt (nth 1 s))            ; (aref BUF IDX)
             (bufvar (cdr (assq (nth 1 tgt) nelisp-gpu--bufs)))
@@ -372,7 +380,7 @@ disagreed by 7.7e+30 on a real one."
             (lh (nelisp-gpu--newid)) (lck (nelisp-gpu--newid))
             (lb (nelisp-gpu--newid)) (lc (nelisp-gpu--newid))
             (lm (nelisp-gpu--newid)))
-       (nelisp-gpu--store-local var (car (nelisp-gpu--lower lo)))
+       (nelisp-gpu--store-local var (nelisp-gpu--lower lo))
        (nelisp-gpu--emit 249 (list lh))
        (nelisp-gpu--emit 248 (list lh))
        (nelisp-gpu--emit 246 (list lm lc 0))      ; LoopMerge merge continue None
@@ -390,7 +398,7 @@ disagreed by 7.7e+30 on a real one."
        (let* ((kv (nelisp-gpu--lower var)) (id (nelisp-gpu--newid)))
          (nelisp-gpu--emit 128 (list (nelisp-gpu--type :uint) id
                                      (car kv) (nelisp-gpu--const-uint 1)))
-         (nelisp-gpu--store-local var id))
+         (nelisp-gpu--store-local var (cons id :uint)))
        (nelisp-gpu--emit 249 (list lh))
        (nelisp-gpu--emit 248 (list lm))))
     (`store-shared
@@ -506,7 +514,7 @@ disagreed by 7.7e+30 on a real one."
           (add (nelisp-gpu--w 17 (list 1)))                 ; Capability Shader
           (when usesdot
             (add (nelisp-gpu--w 17 (list 6019)))            ; Capability DotProductKHR
-            (add (nelisp-gpu--w 17 (list 6017)))            ; Capability DotProductInput4x8BitPackedKHR
+            (add (nelisp-gpu--w 17 (list 6018)))            ; Capability DotProductInput4x8BitPackedKHR
             (add (nelisp-gpu--w 10 (nelisp-gpu--string-words "SPV_KHR_integer_dot_product"))))
           (add (nelisp-gpu--w 11 (cons nelisp-gpu--glsl     ; ExtInstImport
                                        (nelisp-gpu--string-words "GLSL.std.450"))))

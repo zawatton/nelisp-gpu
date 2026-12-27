@@ -43,6 +43,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "vkfeatures.h"
 
 #define VK_CHECK(x) do{VkResult _r=(x);if(_r!=VK_SUCCESS){\
  fprintf(stderr,"vkserver VK %d %s:%d\n",_r,__FILE__,__LINE__);exit(2);}}while(0)
@@ -60,6 +61,7 @@
 static VkInstance inst;
 static VkPhysicalDevice pd;
 static VkDevice dev;
+static int has_dot;
 static VkQueue queue;
 static uint32_t cq;
 static VkCommandPool cmdpool;
@@ -238,7 +240,7 @@ static void init_vulkan(void){
   float prio=1; VkDeviceQueueCreateInfo qci={VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
   qci.queueFamilyIndex=cq; qci.queueCount=1; qci.pQueuePriorities=&prio;
   VkDeviceCreateInfo dci={VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO}; dci.queueCreateInfoCount=1; dci.pQueueCreateInfos=&qci;
-  VK_CHECK(vkCreateDevice(pd,&dci,NULL,&dev)); vkGetDeviceQueue(dev,cq,0,&queue);
+  VK_CHECK(vkx_create_device(pd,&dci,&dev,&has_dot)); vkGetDeviceQueue(dev,cq,0,&queue);
   VkCommandPoolCreateInfo ci={VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
   ci.queueFamilyIndex=cq; ci.flags=VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
   VK_CHECK(vkCreateCommandPool(dev,&ci,NULL,&cmdpool));
@@ -261,6 +263,8 @@ static Kernel *get_kernel(const char *name, int nbuf, int npush){
   FILE *f=fopen(path,"rb"); if(!f){fprintf(stderr,"vkserver: open %s\n",path);exit(2);}
   fseek(f,0,SEEK_END); long sz=ftell(f); fseek(f,0,SEEK_SET);
   uint32_t *spv=malloc(sz); if(fread(spv,1,sz,f)!=(size_t)sz)exit(2); fclose(f);
+  if(!has_dot && vkx_needs_dot(spv,(size_t)sz/4)){
+    fprintf(stderr,"vkserver: %s needs shaderIntegerDotProduct, which this device lacks\n",name); exit(2); }
   VkShaderModuleCreateInfo smci={VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO}; smci.codeSize=sz; smci.pCode=spv;
   VK_CHECK(vkCreateShaderModule(dev,&smci,NULL,&k->sm)); free(spv);
   VkDescriptorSetLayoutBinding bd[16];

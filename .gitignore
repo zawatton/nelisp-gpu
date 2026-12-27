@@ -5,6 +5,7 @@
 /host/vkserver
 /host/vkserver-decode
 kernels/*.spv
+kernels/spirv-val/
 *.elc
 *.eln
 *~

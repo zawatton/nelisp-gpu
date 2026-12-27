@@ -28,7 +28,7 @@ lisp/%.elc: lisp/%.el
 
 compile: $(GPU_ELC)
 
-.PHONY: host shaders run derisk el-derisk matmul-derisk verify f32 clean tools-check server ternary-kernel upload-file
+.PHONY: host shaders run derisk el-derisk matmul-derisk verify f32 clean tools-check server ternary-kernel upload-file spirv-val
 
 host: host/vkcompute
 
@@ -62,13 +62,13 @@ matmul-derisk: host/vkmatmul
 	  --eval '(nelisp-gpu-write-kernel (quote matmul) "kernels/matmul.spv")'
 	./host/vkmatmul kernels/matmul.spv $(M) $(K) $(NN)
 
-host/vkrun: host/vkrun.c
+host/vkrun: host/vkrun.c host/vkfeatures.h
 	$(CC) -O2 host/vkrun.c -lvulkan -o $@
 
 # The persistent server `nelisp-gpu-server.el' talks to.  It had no rule here,
 # so a fresh checkout could not build the binary that every resident-weight
 # path depends on.
-host/vkserver: host/vkserver.c
+host/vkserver: host/vkserver.c host/vkfeatures.h
 	$(CC) -O2 host/vkserver.c -lvulkan -o $@
 
 server: host/vkserver
@@ -89,6 +89,13 @@ ternary-kernel: host/vkserver
 upload-file: host/vkserver
 	$(EMACS) -Q --batch -L lisp -l test/upload-file-test.el
 
+# Compile every DSL kernel and validate it; fails if any is invalid or none
+# was checked.  The binaries are left in SPIRV_OUT.
+SPIRV_VAL ?= spirv-val
+SPIRV_OUT ?= kernels/spirv-val
+spirv-val: compile
+	SPIRV_VAL='$(SPIRV_VAL)' SPIRV_OUT='$(SPIRV_OUT)' $(EMACS) -Q --batch -L lisp -l test/spirv-val.el
+
 tools-check:
 	@command -v $(GLSLANG) >/dev/null && echo "glslang: OK" || echo "glslang: MISSING (sudo apt-get install -y glslang-tools spirv-tools)"
 	@command -v spirv-val   >/dev/null && echo "spirv-val: OK" || echo "spirv-val: MISSING"
@@ -99,5 +106,5 @@ clean:
 
 # The same server built beside the shared one, for barrier-free dispatch pairs
 # and timestamps (NELISP_GPU_TIMESTAMPS=1).
-host/vkserver-decode: host/vkserver.c
+host/vkserver-decode: host/vkserver.c host/vkfeatures.h
 	$(CC) -O2 host/vkserver.c -lvulkan -o $@
