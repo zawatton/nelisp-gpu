@@ -151,6 +151,8 @@ static void make_buffer_ex(uint32_t nfloats, VkBuffer *buf, VkDeviceMemory *mem,
   if(vkAllocateMemory(dev,&ai,NULL,mem)!=VK_SUCCESS){
     /* Out of VRAM: fall back to host memory rather than killing the server,
      * so a model too large for the card still runs, only slowly. */
+    fprintf(stderr,"vkserver: no device memory for %llu bytes, using host memory\n",
+            (unsigned long long)r.size);
     ai.memoryTypeIndex=mtype(r.memoryTypeBits,
       VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
     VK_CHECK(vkAllocateMemory(dev,&ai,NULL,mem));
