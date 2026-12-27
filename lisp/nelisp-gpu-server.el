@@ -92,6 +92,7 @@
                              add-norm-pack-split silu-pack-split
                              pack-split-each norm-pack-split-each
                              add-norm-pack-split-each silu-pack-split-each
+                             decode-advance
                              norm-rows interleave-rows norm-sums norm-apply
                              embed-rows-int8 rope-half-rows cache-append-rows
                              gqa-rows-scores gqa-rows-context
@@ -396,6 +397,24 @@ weights persist and update in place."
                (+ 4 (* out-total 4)))))
     (unless (zerop (nelisp-gpu--u32-at buf 0)) (error "vkserver run-compiled error"))
     (nelisp-gpu--decode-outs buf outsizes)))
+
+(defun nelisp-gpu-server-run-repeat (handle outsizes n)
+  "Submit the compiled batch HANDLE N times; return N lists of OUTSIZES vectors.
+Nothing is written between the runs, so the batch must advance its own input.
+Needs a server built from a source that has OP_RUN_REPEAT."
+  (let* ((out-total (apply #'+ outsizes))
+         (buf (nelisp-gpu--server-xfer
+               (concat (nelisp-gpu--u32-bytes 9)
+                       (nelisp-gpu--u32-bytes handle)
+                       (nelisp-gpu--u32-bytes n))
+               (+ 4 (* n out-total 4)))))
+    (unless (zerop (nelisp-gpu--u32-at buf 0)) (error "vkserver run-repeat error"))
+    (cl-loop for r below n collect
+             (nelisp-gpu--decode-outs
+              (concat (substring buf 0 4)
+                      (substring buf (+ 4 (* r out-total 4))
+                                 (+ 4 (* (1+ r) out-total 4))))
+              outsizes))))
 
 (defun nelisp-gpu-server-free-compiled (handle)
   "Free the compiled batch HANDLE on the server (buffers, descriptors, cmd)."

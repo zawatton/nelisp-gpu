@@ -907,6 +907,15 @@ X = silu(A) * B as `silu-mul' does.  A thread only reads back its own words."
                        (store (aref Y i) (aref X (+ (* (uint (aref LAST 0)) n) i)))))))
       nelisp-gpu-kernels)
 
+;; The id in R becomes the next step's token, one position further on.
+(push (cons 'decode-advance
+            '(:buffers (R TOK POS) :push (n) :local-size 64
+              :body ((declare i :uint (gid-x))
+                     (when (< i n)
+                       (store (aref TOK 0) (aref R 0))
+                       (store (aref POS 0) (+ (aref POS 0) 1.0))))))
+      nelisp-gpu-kernels)
+
 ;; Two-stage argmax: the first of equal maxima wins, as on the CPU.
 (push (cons 'argmax-chunks
             '(:buffers (X V I) :push (n chunk) :local-size 64

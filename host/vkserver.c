@@ -57,6 +57,7 @@
 #define OP_FREE_COMPILED 6
 #define OP_WRITE_RESIDENT 7
 #define OP_UPLOAD_FILE 8
+#define OP_RUN_REPEAT 9
 
 static VkInstance inst;
 static VkPhysicalDevice pd;
@@ -646,6 +647,27 @@ static void handle_run_compiled(void){
   fflush(stdout);
 }
 
+/* OP_RUN_REPEAT: u32 handle; u32 n.  Submit the recorded batch N times in a
+ * row with no host round trip between; the batch carries its own state.
+ * Response: u32 status; then the outputs of each run, as for OP_RUN_COMPILED. */
+static void handle_run_repeat(void){
+  uint32_t h, n; if(!rd_u32(&h)) exit(0); if(!rd_u32(&n)) exit(0);
+  if(h>=MAXCOMP || !comp[h].used){ fprintf(stderr,"vkserver: bad compiled %u\n",h); wr_u32(1); fflush(stdout); return; }
+  Compiled *C=&comp[h];
+  wr_u32(0);
+  VkSubmitInfo si={VK_STRUCTURE_TYPE_SUBMIT_INFO}; si.commandBufferCount=1; si.pCommandBuffers=&C->cmd;
+  for(uint32_t r=0;r<n;r++){
+    VK_CHECK(vkResetFences(dev,1,&fence));
+    VK_CHECK(vkQueueSubmit(queue,1,&si,fence));
+    VK_CHECK(vkWaitForFences(dev,1,&fence,VK_TRUE,(uint64_t)6e10));
+    if(C->qp) report_timestamps(C);
+    for(uint32_t o=0;o<C->nout;o++){ uint32_t i=C->outidx[o]; if(!C->ssize[i]) continue;
+      void*p; VK_CHECK(vkMapMemory(dev,C->smem[i],0,(VkDeviceSize)C->ssize[i]*4,0,&p));
+      fwrite(p,4,C->ssize[i],stdout); vkUnmapMemory(dev,C->smem[i]); }
+  }
+  fflush(stdout);
+}
+
 static void handle_free_compiled(void){
   uint32_t h; if(!rd_u32(&h)) exit(0);
   if(h<MAXCOMP && comp[h].used){ Compiled *C=&comp[h];
@@ -674,6 +696,7 @@ int main(int argc,char**argv){
     else if(op==OP_FREE_COMPILED) handle_free_compiled();
     else if(op==OP_WRITE_RESIDENT) handle_write_resident();
     else if(op==OP_UPLOAD_FILE) handle_upload_file();
+    else if(op==OP_RUN_REPEAT) handle_run_repeat();
     else { fprintf(stderr,"vkserver: bad opcode %u\n",op); return 2; }
   }
   return 0;
