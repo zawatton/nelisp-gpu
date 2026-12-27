@@ -89,6 +89,7 @@
                              decode-gqa-softmax decode-gqa-context
                              amax-chunks pack-act-par pack-split-par
                              linear-int8-split-cols pack-split-one norm-pack-split
+                             add-norm-pack-split silu-pack-split
                              norm-rows interleave-rows norm-sums norm-apply
                              embed-rows-int8 rope-half-rows cache-append-rows
                              gqa-rows-scores gqa-rows-context

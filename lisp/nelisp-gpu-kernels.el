@@ -284,25 +284,40 @@
                        (store (aref HI w) (bitcast-f hw))
                        (store (aref LO w) (bitcast-f lw))))))
       nelisp-gpu-kernels)
-;; Norm and split packing of one vector in one dispatch (a barrier inside a
+;; Norm (or an addition, or `silu-mul') and split packing of one vector in
+;; one dispatch (a barrier inside a
 ;; workgroup is much cheaper than one between dispatches).  Thread LID owns
 ;; packed words LID, LID+256, ...
-(defun nelisp-gpu--vector-split-spec (normp)
+(defun nelisp-gpu--vector-split-spec (normp &optional pre)
   "Kernel packing a vector as `pack-split-par' does, in a single workgroup.
 With NORMP the vector is first RMSNorm'ed as by `norm-sums' and `norm-apply'
-\(sums of 32 squares, then their sum) into Y; COLS is then at most 2048."
+\(sums of 32 squares, then their sum) into Y; COLS is then at most 2048.
+PRE `add' first writes X = X0 + X1 as `add2' does; PRE `silu' first writes
+X = silu(A) * B as `silu-mul' does.  A thread only reads back its own words."
   (let* ((val (if normp '(* (* (aref X c) scale) (aref G c)) '(aref X c)))
+         (first (pcase pre
+                  ('add '(store (aref X i) (+ (aref X0 i) (aref X1 i))))
+                  ('silu '(store (aref X i)
+                                 (* (* (aref X0 i)
+                                       (/ 1.0 (+ 1.0 (exp (- 0.0 (aref X0 i))))))
+                                    (aref X1 i))))))
          (words (lambda (&rest body)
                   `(for (r 0 (/ (+ ng 255) 256))
                      (declare w :uint (+ lid (* r 256)))
                      (when (< w ng) ,@body)))))
     (list
-     :buffers (if normp '(X G Y HI LO GAMMA) '(X HI LO GAMMA))
+     :buffers (append (and pre '(X0 X1))
+                      (if normp '(X G Y HI LO GAMMA) '(X HI LO GAMMA)))
      :push '(cols) :local-size 256
      :shared (if normp '((SQ 2048) (S 64) (A 256) (B 16)) '((A 256) (B 16)))
      :body
      `((declare lid :uint (lid-x))
        (declare ng :uint (/ cols 4))
+       ,@(when pre
+           (list (funcall words
+                          `(for (p 0 4)
+                             (declare i :uint (+ (* w 4) p))
+                             ,first))))
        ,@(when normp
            `(,(funcall words
                        '(for (l 0 4)
@@ -376,6 +391,10 @@ With NORMP the vector is first RMSNorm'ed as by `norm-sums' and `norm-apply'
 (push (cons 'pack-split-one (nelisp-gpu--vector-split-spec nil))
       nelisp-gpu-kernels)
 (push (cons 'norm-pack-split (nelisp-gpu--vector-split-spec t))
+      nelisp-gpu-kernels)
+(push (cons 'add-norm-pack-split (nelisp-gpu--vector-split-spec t 'add))
+      nelisp-gpu-kernels)
+(push (cons 'silu-pack-split (nelisp-gpu--vector-split-spec nil 'silu))
       nelisp-gpu-kernels)
 ;; `norm-sums' and `norm-apply' of TOTAL/N rows of length N <= 256, one
 ;; workgroup per row.
