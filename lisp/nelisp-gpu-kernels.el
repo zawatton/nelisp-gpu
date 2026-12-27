@@ -979,6 +979,44 @@ X = silu(A) * B as `silu-mul' does.  A thread only reads back its own words."
                        (store (aref C (+ qb lid)) sum)))))
       nelisp-gpu-kernels)
 
+;; `norm-rows' followed by `rope-half-pos' in the same workgroup.  With COLS
+;; non-zero Y is a cache whose row of this position is written.
+(push (cons 'norm-rope-rows
+            '(:buffers (X G POS Y) :push (n chunk rbase cols) :local-size 256
+              :shared ((SQ 256) (S 256) (NY 256))
+              :body ((declare lid :uint (lid-x))
+                     (declare first :uint (* (wgid-x) n))
+                     (declare half :uint (/ n 2))
+                     (when (< lid n)
+                       (declare t0 :float (aref X (+ first lid)))
+                       (store-shared SQ lid (* t0 t0)))
+                     (barrier)
+                     (when (< (* lid chunk) n)
+                       (declare cs :float 0.0)
+                       (for (j (* lid chunk) (+ (* lid chunk) chunk))
+                         (set cs (+ cs (aref-shared SQ j))))
+                       (store-shared S lid cs))
+                     (barrier)
+                     (when (< lid n)
+                       (declare ss :float 0.0)
+                       (for (k 0 (/ n chunk)) (set ss (+ ss (aref-shared S k))))
+                       (store-shared NY lid
+                                     (* (* (aref X (+ first lid))
+                                           (/ 1.0 (sqrt (+ (/ ss (float n)) 0.000001))))
+                                        (aref G lid))))
+                     (barrier)
+                     (when (< lid half)
+                       (declare at :uint (+ (* (uint (aref POS 0)) cols) first))
+                       (declare ex :float (/ (* 2.0 (float lid)) (float n)))
+                       (declare theta :float (/ (aref POS 0) (pow (bitcast-f rbase) ex)))
+                       (declare c :float (cos theta))
+                       (declare s :float (sin theta))
+                       (declare a0 :float (aref-shared NY lid))
+                       (declare a1 :float (aref-shared NY (+ lid half)))
+                       (store (aref Y (+ at lid)) (- (* a0 c) (* a1 s)))
+                       (store (aref Y (+ at (+ lid half))) (+ (* a1 c) (* a0 s)))))))
+      nelisp-gpu-kernels)
+
 ;; The id in R becomes the next step's token, one position further on.
 (push (cons 'decode-advance
             '(:buffers (R TOK POS) :push (n) :local-size 64
