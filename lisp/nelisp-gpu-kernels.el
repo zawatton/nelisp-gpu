@@ -907,7 +907,8 @@ X = silu(A) * B as `silu-mul' does.  A thread only reads back its own words."
 ;; token rows: their packed activations, 64 words at a time, go to shared
 ;; memory once, so each weight word is read once per four rows and the
 ;; activations once per workgroup instead of once per thread.  ROWS is a
-;; multiple of 4 and OUT of 64.  Six times the speed of one row per thread.
+;; multiple of 4 and OUT of 64.  Two weight words are loaded before either is
+;; used, which keeps more loads in flight.  Six times the speed of one row per thread.
 ;; Group order decides the speed: NEAR neighbouring workgroups take the same 64
 ;; outputs for successive row groups, so their weights are still in L2.  NEAR
 ;; must divide ROWS/4; 1 streams the whole matrix once per four rows.
@@ -917,7 +918,9 @@ X = silu(A) * B as `silu-mul' does.  A thread only reads back its own words."
       (setq acc (append acc `((declare ,ah :int 0) (declare ,al :int 0)))
             add (append add
                         `((set ,ah (+ ,ah (sdot (bitcast-u (aref-shared A (+ ,(* r 128) g))) u)))
-                          (set ,al (+ ,al (sdot (bitcast-u (aref-shared A (+ ,(+ (* r 128) 64) g))) u)))))
+                          (set ,al (+ ,al (sdot (bitcast-u (aref-shared A (+ ,(+ (* r 128) 64) g))) u)))
+                          (set ,ah (+ ,ah (sdot (bitcast-u (aref-shared A (+ ,(+ (* r 128) 1) g))) u1)))
+                          (set ,al (+ ,al (sdot (bitcast-u (aref-shared A (+ ,(+ (* r 128) 65) g))) u1)))))
             out (append out
                         `((store (aref Y (+ (* (+ first ,r) out) o))
                                  (+ (aref BIAS o)
@@ -942,8 +945,10 @@ X = silu(A) * B as `silu-mul' does.  A thread only reads back its own words."
                            (when (< (% e 128) 64) (store-shared A e (aref HI at)))
                            (when (>= (% e 128) 64) (store-shared A e (aref LO at))))
                          (barrier)
-                         (for (g 0 64)
+                         (for (s 0 32)
+                           (declare g :uint (* s 2))
                            (declare u :uint (bitcast-u (aref W (+ base (* (+ (* b 64) g) 32)))))
+                           (declare u1 :uint (bitcast-u (aref W (+ base (* (+ (* b 64) (+ g 1)) 32)))))
                            ,@add)
                          (barrier))
                        ,@out)))
