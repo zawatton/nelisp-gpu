@@ -455,69 +455,51 @@
                                 (aref SRC idx)))))))
       nelisp-gpu-kernels)
 ;; Causal GQA of ROWS queries over the cache: row R sees keys 0..POS[0]+R.
-;; One workgroup scores sixteen rows against 64 keys of one head, both in
-;; shared memory, and each thread a tile of four rows by four keys, so a loaded
-;; value serves four products.  ROWS is a multiple of 16; dispatch
-;; ROWS/16 * HEADS * ceil(MAXSEQ/64) workgroups.  HD is at most 128.
+;; A thread scores a tile of sixteen rows by sixteen keys of one head, reading
+;; the buffers directly: 32 loads serve 256 products.  Sharing a query and a
+;; key between more products is what made this fast -- one product per two
+;; loads ran 30 times below the card, and staging a tile in 40 KiB of shared
+;; memory left only two workgroups per core and was six times slower than this.
+;; ROWS is a multiple of 16; dispatch ROWS/16 * HEADS * ceil(MAXSEQ/16) threads.
 (let ((decl nil) (load nil) (step nil) (out nil))
-  (dotimes (i 4)
-    (dotimes (j 4)
-      (let ((acc (intern (format "s%d%d" i j))))
-        (setq decl (append decl `((declare ,acc :float 0.0)))
-              step (append step `((set ,acc (+ ,acc (* ,(intern (format "q%d" i))
-                                                       ,(intern (format "k%d" j)))))))
-              out (append out
-                          `((when (< (+ kj ,j) maxseq)
-                              (when (<= (+ kj ,j) (+ pos (+ row ,i)))
-                                (store (aref S (+ (* (+ (* (+ row ,i) heads) h) maxseq)
-                                                  (+ kj ,j)))
-                                       (/ ,acc (sqrt (float hd))))))))))))
-  (dotimes (i 4)
-    (let ((q (intern (format "q%d" i))) (k (intern (format "k%d" i))))
-      (setq load (append load
-                         `((declare ,q :float (aref-shared A (+ (* (+ r4 ,i) hd) t)))
-                           (declare ,k :float
-                                    (aref-shared A (+ 2048 (+ (* (+ k4 ,i) hd) t)))))))))
+  (dotimes (i 16)
+    (setq load (append load `((declare ,(intern (format "q%d" i)) :float
+                                       (aref Q (+ (+ qb (* ,i qs)) t)))))))
+  (dotimes (j 16)
+    (setq load (append load `((declare ,(intern (format "k%d" j)) :float
+                                       (aref CK (+ (+ kb (* ,j kvdim)) t)))))))
+  (dotimes (i 16)
+    (dotimes (j 16)
+      (let ((acc (intern (format "s%d-%d" i j))))
+        (push `(declare ,acc :float 0.0) decl)
+        (push `(set ,acc (+ ,acc (* ,(intern (format "q%d" i))
+                                    ,(intern (format "k%d" j)))))
+              step)
+        (push `(when (< (+ kj ,j) maxseq)
+                 (when (<= (+ kj ,j) (+ pos (+ row ,i)))
+                   (store (aref S (+ (* (+ (* (+ row ,i) heads) h) maxseq)
+                                     (+ kj ,j)))
+                          (/ ,acc (sqrt (float hd))))))
+              out))))
   (push (cons 'gqa-rows-scores
               `(:buffers (Q CK POS S) :push (heads kvheads hd maxseq) :local-size 64
-                :shared ((A 10240))
                 :body ((declare idx :uint (gid-x))
-                       (declare lid :uint (% idx 64))
-                       (declare wg :uint (/ idx 64))
-                       (declare kblocks :uint (/ (+ maxseq 63) 64))
-                       (declare kblk :uint (% wg kblocks))
-                       (declare h :uint (% (/ wg kblocks) heads))
-                       (declare first :uint (* (/ (/ wg kblocks) heads) 16))
+                       (declare h :uint (% idx heads))
+                       (declare g :uint (/ idx heads))
+                       (declare ktiles :uint (/ (+ maxseq 15) 16))
+                       (declare kj :uint (* (% g ktiles) 16))
+                       (declare row :uint (* (/ g ktiles) 16))
                        (declare pos :uint (uint (aref POS 0)))
-                       ;; uniform over the workgroup, so the barrier inside is safe
-                       (when (<= (* kblk 64) (+ pos (+ first 15)))
+                       (when (<= kj (+ pos (+ row 15)))
                          (declare kvdim :uint (* kvheads hd))
-                         (declare kc :uint (* (/ h (/ heads kvheads)) hd))
-                         (for (e0 0 (/ (* 16 hd) 64))
-                           (declare e :uint (+ lid (* e0 64)))
-                           (store-shared A e
-                                         (aref Q (+ (* (+ (* (+ first (/ e hd)) heads) h) hd)
-                                                    (% e hd)))))
-                         (for (f0 0 hd)
-                           (declare f :uint (+ lid (* f0 64)))
-                           (declare j0 :uint (+ (* kblk 64) (/ f hd)))
-                           (when (< j0 maxseq)
-                             (store-shared A (+ 2048 f)
-                                           (aref CK (+ (+ (* j0 kvdim) kc) (% f hd))))))
-                         (barrier)
-                         (declare r4 :uint (* (/ lid 16) 4))
-                         (declare k4 :uint (* (% lid 16) 4))
-                         (declare row :uint (+ first r4))
-                         (declare kj :uint (+ (* kblk 64) k4))
-                         (when (< kj maxseq)
-                           (when (<= kj (+ pos (+ row 3)))
-                             ,@decl
-                             (for (t 0 hd)
-                               ,@load
-                               ,@step)
-                             ,@out))))))
+                         (declare qs :uint (* heads hd))
+                         (declare qb :uint (+ (* row qs) (* h hd)))
+                         (declare kb :uint (+ (* kj kvdim)
+                                              (* (/ h (/ heads kvheads)) hd)))
+                         ,@(nreverse decl)
+                         (for (t 0 hd) ,@load ,@(nreverse step))
+                         ,@(nreverse out)))))
         nelisp-gpu-kernels))
-
 (push (cons 'gqa-rows-softmax
             '(:buffers (S POS P) :push (rows heads maxseq) :local-size 64
               :body ((declare i :uint (gid-x))
@@ -536,53 +518,45 @@
                          (store (aref P (+ base j3))
                                 (/ (exp (- (aref S (+ base j3)) mx)) z)))))))
       nelisp-gpu-kernels)
-;; The context of four rows per thread, one thread per (head, t): each value of
-;; the cache is read once per four rows, the probabilities once per workgroup.
-;; Dispatch ROWS/4 * HEADS * HD/64 workgroups.
-(push (cons 'gqa-rows-context
-            '(:buffers (P CV POS C) :push (heads kvheads hd maxseq) :local-size 64
-              :shared ((A 256))
-              :body ((declare idx :uint (gid-x))
-                     (declare lid :uint (% idx 64))
-                     (declare t :uint (% idx hd))
-                     (declare h :uint (% (/ idx hd) heads))
-                     (declare first :uint (* (/ (/ idx hd) heads) 4))
-                     (declare pos :uint (uint (aref POS 0)))
-                     (declare kvdim :uint (* kvheads hd))
-                     (declare off :uint (+ (* (/ h (/ heads kvheads)) hd) t))
-                     (declare len :uint (+ (+ pos first) 4))
-                     (when (> len maxseq) (set len maxseq))
-                     (declare a0 :float 0.0)
-                     (declare a1 :float 0.0)
-                     (declare a2 :float 0.0)
-                     (declare a3 :float 0.0)
-                     (for (b 0 (/ (+ len 63) 64))
-                       (for (k 0 4)
-                         (declare e :uint (+ lid (* k 64)))
-                         (declare r :uint (+ first (/ e 64)))
-                         (declare j :uint (+ (* b 64) (% e 64)))
-                         (declare v :float 0.0)
-                         ;; zero beyond the row's own keys
-                         (when (< j maxseq)
-                           (when (<= j (+ pos r))
-                             (set v (aref P (+ (* (+ (* r heads) h) maxseq) j)))))
-                         (store-shared A e v))
-                       (barrier)
-                       (for (g 0 64)
-                         (declare jj :uint (+ (* b 64) g))
-                         (when (< jj len)
-                           (declare x :float (aref CV (+ (* jj kvdim) off)))
-                           (set a0 (+ a0 (* (aref-shared A g) x)))
-                           (set a1 (+ a1 (* (aref-shared A (+ 64 g)) x)))
-                           (set a2 (+ a2 (* (aref-shared A (+ 128 g)) x)))
-                           (set a3 (+ a3 (* (aref-shared A (+ 192 g)) x)))))
-                       (barrier))
-                     (declare rh :uint (+ (* first heads) h))
-                     (store (aref C (+ (* rh hd) t)) a0)
-                     (store (aref C (+ (* (+ rh heads) hd) t)) a1)
-                     (store (aref C (+ (* (+ rh (* 2 heads)) hd) t)) a2)
-                     (store (aref C (+ (* (+ rh (* 3 heads)) hd) t)) a3))))
-      nelisp-gpu-kernels)
+;; The context, a tile of four rows by eight columns per thread.  ROWS is a
+;; multiple of 4; dispatch ROWS/4 * HEADS * HD/8 threads.
+(let ((decl nil) (loadp nil) (loadv nil) (step nil) (out nil))
+  (dotimes (i 4)
+    (let ((p (intern (format "p%d" i))))
+      (setq loadp (append loadp
+                          `((declare ,p :float 0.0)
+                            (when (<= j (+ pos (+ row ,i)))
+                              (set ,p (aref P (+ (* (+ (* (+ row ,i) heads) h) maxseq)
+                                                 j)))))))))
+  (dotimes (k 8)
+    (setq loadv (append loadv `((declare ,(intern (format "v%d" k)) :float
+                                         (aref CV (+ (+ (* j kvdim) off) ,k)))))))
+  (dotimes (i 4)
+    (dotimes (k 8)
+      (let ((a (intern (format "a%d-%d" i k))))
+        (push `(declare ,a :float 0.0) decl)
+        (push `(set ,a (+ ,a (* ,(intern (format "p%d" i)) ,(intern (format "v%d" k)))))
+              step)
+        (push `(store (aref C (+ (* (+ (* (+ row ,i) heads) h) hd) (+ t ,k))) ,a)
+              out))))
+  (push (cons 'gqa-rows-context
+              `(:buffers (P CV POS C) :push (heads kvheads hd maxseq) :local-size 64
+                :body ((declare idx :uint (gid-x))
+                       (declare tt :uint (/ hd 8))
+                       (declare t :uint (* (% idx tt) 8))
+                       (declare g :uint (/ idx tt))
+                       (declare h :uint (% g heads))
+                       (declare row :uint (* (/ g heads) 4))
+                       (declare pos :uint (uint (aref POS 0)))
+                       (declare kvdim :uint (* kvheads hd))
+                       (declare off :uint (+ (* (/ h (/ heads kvheads)) hd) t))
+                       (declare len :uint (+ pos (+ row 4)))
+                       (when (> len maxseq) (set len maxseq))
+                       ,@(nreverse decl)
+                       (for (j 0 len) ,@loadp ,@loadv ,@(nreverse step))
+                       ,@(nreverse out))))
+        nelisp-gpu-kernels))
+
 ;; `pack-split-par' for ROWS rows of 4*NG columns, each with its own scale;
 ;; M holds NCHUNK maxima per row from `amax-chunks'.
 (push (cons 'pack-split-rows

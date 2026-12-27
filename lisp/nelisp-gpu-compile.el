@@ -421,10 +421,13 @@ disagreed by 7.7e+30 on a real one."
 ;; --- top level --------------------------------------------------------
 (defun nelisp-gpu--uses-sym (form sym)
   "Non-nil if SYM appears as a call head anywhere in FORM."
-  (cond ((and (consp form) (eq (car form) sym)) t)
-        ((consp form) (or (nelisp-gpu--uses-sym (car form) sym)
-                          (nelisp-gpu--uses-sym (cdr form) sym)))
-        (t nil)))
+  ;; Iterate along the list: recursing on the cdr made the depth the length of
+  ;; a kernel body, which an unrolled tile exceeds.
+  (let ((found (and (consp form) (eq (car form) sym))))
+    (while (and (not found) (consp form))
+      (setq found (nelisp-gpu--uses-sym (car form) sym)
+            form (cdr form)))
+    found))
 
 (defun nelisp-gpu-compile (spec)
   "Compile kernel SPEC (plist) to a SPIR-V word list."
