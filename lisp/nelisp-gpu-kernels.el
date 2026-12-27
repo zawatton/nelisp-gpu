@@ -907,6 +907,60 @@ X = silu(A) * B as `silu-mul' does.  A thread only reads back its own words."
                        (store (aref Y i) (aref X (+ (* (uint (aref LAST 0)) n) i)))))))
       nelisp-gpu-kernels)
 
+;; Attention of one new row in one dispatch, a workgroup per head: the scores of
+;; the POS+1 keys, their softmax by blocks of 32 as in `gqa-block-*', and the
+;; context.  Scores and weights stay in shared memory, so MAXSEQ is at most 4096
+;; and HD at most 128.  Dispatch HEADS groups.
+(push (cons 'decode-gqa-attend
+            '(:buffers (Q CK CV POS C) :push (heads kvheads hd maxseq) :local-size 128
+              :shared ((SS 4096) (MB 128) (ZB 128))
+              :body ((declare lid :uint (lid-x))
+                     (declare h :uint (wgid-x))
+                     (declare len :uint (+ (uint (aref POS 0)) 1))
+                     (declare nb :uint (/ (+ len 31) 32))
+                     (declare kvdim :uint (* kvheads hd))
+                     (declare off :uint (* (/ h (/ heads kvheads)) hd))
+                     (declare qb :uint (* h hd))
+                     (for (r 0 (/ (+ len 127) 128))
+                       (declare j :uint (+ (* r 128) lid))
+                       (when (< j len)
+                         (declare kb :uint (+ (* j kvdim) off))
+                         (declare acc :float 0.0)
+                         (for (t 0 hd)
+                           (set acc (+ acc (* (aref Q (+ qb t)) (aref CK (+ kb t))))))
+                         (store-shared SS j (/ acc (sqrt (float hd))))))
+                     (barrier)
+                     (declare lo :uint (* lid 32))
+                     (declare hi :uint (+ lo 32))
+                     (when (> hi len) (set hi len))
+                     (when (< lid nb)
+                       (declare bm :float -1.0e30)
+                       (for (a lo hi)
+                         (declare v :float (aref-shared SS a))
+                         (when (> v bm) (set bm v)))
+                       (store-shared MB lid bm))
+                     (barrier)
+                     (declare mx :float -1.0e30)
+                     (for (b 0 nb)
+                       (when (> (aref-shared MB b) mx) (set mx (aref-shared MB b))))
+                     (when (< lid nb)
+                       (declare bz :float 0.0)
+                       (for (c lo hi)
+                         (declare e :float (exp (- (aref-shared SS c) mx)))
+                         (store-shared SS c e)
+                         (set bz (+ bz e)))
+                       (store-shared ZB lid bz))
+                     (barrier)
+                     (declare z :float 0.0)
+                     (for (d 0 nb) (set z (+ z (aref-shared ZB d))))
+                     (when (< lid hd)
+                       (declare sum :float 0.0)
+                       (for (i 0 len)
+                         (set sum (+ sum (* (/ (aref-shared SS i) z)
+                                            (aref CV (+ (+ (* i kvdim) off) lid))))))
+                       (store (aref C (+ qb lid)) sum)))))
+      nelisp-gpu-kernels)
+
 ;; The id in R becomes the next step's token, one position further on.
 (push (cons 'decode-advance
             '(:buffers (R TOK POS) :push (n) :local-size 64

@@ -92,7 +92,7 @@
                              add-norm-pack-split silu-pack-split
                              pack-split-each norm-pack-split-each
                              add-norm-pack-split-each silu-pack-split-each
-                             decode-advance
+                             decode-advance decode-gqa-attend
                              norm-rows interleave-rows norm-sums norm-apply
                              embed-rows-int8 rope-half-rows cache-append-rows
                              gqa-rows-scores gqa-rows-context
