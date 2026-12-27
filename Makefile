@@ -96,3 +96,8 @@ tools-check:
 
 clean:
 	rm -f host/vkcompute host/vkmatmul host/vkrun host/vkserver kernels/*.spv
+
+# The same server built beside the shared one, for barrier-free dispatch pairs
+# and timestamps (NELISP_GPU_TIMESTAMPS=1).
+host/vkserver-decode: host/vkserver.c
+	$(CC) -O2 host/vkserver.c -lvulkan -o $@

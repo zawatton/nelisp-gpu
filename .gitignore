@@ -3,6 +3,7 @@
 /host/vksoftmax
 /host/vkrun
 /host/vkserver
+/host/vkserver-decode
 kernels/*.spv
 *.elc
 *.eln

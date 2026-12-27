@@ -91,11 +91,19 @@ static int nres = 0;
  * buffer (with per-step tmp zeroing via vkCmdFillBuffer) ONCE and just submit it,
  * eliminating per-step protocol re-send, buffer alloc and descriptor rebuild. */
 #define MAXCOMP 16
+/* Top bit of a dispatch's group count: the next dispatch does not depend on
+ * this one, so no barrier is recorded between them. */
+#define NO_BARRIER 0x80000000u
+/* NELISP_GPU_TIMESTAMPS set: a compiled batch records a timestamp after every
+ * dispatch and each run prints milliseconds per kernel to stderr.  All
+ * barriers are kept then, so the time can be attributed. */
+static int ts_on; static float ts_period;
 typedef struct {
   int used; uint32_t nslot;
   VkBuffer *sbuf; VkDeviceMemory *smem; uint32_t *ssize; int *stmp;
   uint32_t nout; uint32_t *outidx;
   VkCommandBuffer cmd; VkDescriptorPool pool;
+  VkQueryPool qp; uint32_t nts; char (*names)[64];
 } Compiled;
 static Compiled comp[MAXCOMP];
 
@@ -223,6 +231,7 @@ static void init_vulkan(void){
   if(pick<0||pick>=(int)nd)pick=0; pd=ds[pick];
   VkPhysicalDeviceProperties pr; vkGetPhysicalDeviceProperties(pd,&pr);
   fprintf(stderr,"vkserver: device = %s\n",pr.deviceName);
+  ts_on=getenv("NELISP_GPU_TIMESTAMPS")!=NULL; ts_period=pr.limits.timestampPeriod;
   uint32_t nq=0; vkGetPhysicalDeviceQueueFamilyProperties(pd,&nq,NULL);
   VkQueueFamilyProperties *qf=malloc(nq*sizeof(*qf)); vkGetPhysicalDeviceQueueFamilyProperties(pd,&nq,qf);
   cq=0; for(uint32_t i=0;i<nq;i++) if(qf[i].queueFlags&VK_QUEUE_COMPUTE_BIT){cq=i;break;}
@@ -481,8 +490,8 @@ static void handle_batch(void){
     vkCmdBindPipeline(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,k->pipe);
     vkCmdBindDescriptorSets(cmd,VK_PIPELINE_BIND_POINT_COMPUTE,k->pl,0,1,&dset,0,NULL);
     if(disp[d].npush>0) vkCmdPushConstants(cmd,k->pl,VK_SHADER_STAGE_COMPUTE_BIT,0,disp[d].npush*4,disp[d].push);
-    vkCmdDispatch(cmd,disp[d].groups,1,1);
-    if(d+1<ndisp){
+    vkCmdDispatch(cmd,disp[d].groups&~NO_BARRIER,1,1);
+    if(d+1<ndisp && !(disp[d].groups&NO_BARRIER)){
       VkMemoryBarrier mb={VK_STRUCTURE_TYPE_MEMORY_BARRIER};
       mb.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT;
       mb.dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT;
@@ -559,6 +568,16 @@ static void handle_compile(void){
     mb.dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT;
     vkCmdPipelineBarrier(C->cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                          0,1,&mb,0,NULL,0,NULL); }
+  C->qp=VK_NULL_HANDLE; C->names=NULL; C->nts=0;
+  if(ts_on){
+    VkQueryPoolCreateInfo qi={VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+    qi.queryType=VK_QUERY_TYPE_TIMESTAMP; qi.queryCount=C->nts=ndisp+1;
+    VK_CHECK(vkCreateQueryPool(dev,&qi,NULL,&C->qp));
+    C->names=calloc(ndisp?ndisp:1,64);
+    for(uint32_t d=0;d<ndisp;d++) memcpy(C->names[d],disp[d].name,64);
+    vkCmdResetQueryPool(C->cmd,C->qp,0,C->nts);
+    vkCmdWriteTimestamp(C->cmd,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,C->qp,0);
+  }
   for(uint32_t d=0;d<ndisp;d++){
     Kernel *k=get_kernel(disp[d].name,(int)disp[d].nbuf,(int)disp[d].npush);
     VkDescriptorSetAllocateInfo da={VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
@@ -574,8 +593,9 @@ static void handle_compile(void){
     vkCmdBindPipeline(C->cmd,VK_PIPELINE_BIND_POINT_COMPUTE,k->pipe);
     vkCmdBindDescriptorSets(C->cmd,VK_PIPELINE_BIND_POINT_COMPUTE,k->pl,0,1,&dset,0,NULL);
     if(disp[d].npush>0) vkCmdPushConstants(C->cmd,k->pl,VK_SHADER_STAGE_COMPUTE_BIT,0,disp[d].npush*4,disp[d].push);
-    vkCmdDispatch(C->cmd,disp[d].groups,1,1);
-    if(d+1<ndisp){ VkMemoryBarrier mb={VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    vkCmdDispatch(C->cmd,disp[d].groups&~NO_BARRIER,1,1);
+    if(C->qp) vkCmdWriteTimestamp(C->cmd,VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,C->qp,d+1);
+    if(d+1<ndisp && (ts_on || !(disp[d].groups&NO_BARRIER))){ VkMemoryBarrier mb={VK_STRUCTURE_TYPE_MEMORY_BARRIER};
       mb.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT;
       mb.dstAccessMask=VK_ACCESS_SHADER_READ_BIT|VK_ACCESS_SHADER_WRITE_BIT;
       vkCmdPipelineBarrier(C->cmd,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
@@ -588,6 +608,22 @@ static void handle_compile(void){
 
 /* OP_RUN_COMPILED: u32 handle.  Re-submit the pre-recorded command buffer.
  * Response: u32 status; f32 out[ over kind-3 slots, in slot order ]. */
+/* Sum the intervals of the last run by kernel name and print them. */
+static void report_timestamps(Compiled *C){
+  uint64_t *t=malloc((size_t)C->nts*8);
+  VK_CHECK(vkGetQueryPoolResults(dev,C->qp,0,C->nts,(size_t)C->nts*8,t,8,
+                                 VK_QUERY_RESULT_64_BIT|VK_QUERY_RESULT_WAIT_BIT));
+  char *done=calloc(C->nts,1);
+  for(uint32_t d=0;d+1<C->nts;d++){ if(done[d]) continue;
+    double ms=0; int n=0;
+    for(uint32_t e=d;e+1<C->nts;e++) if(!strcmp(C->names[e],C->names[d])){
+      ms+=(double)(t[e+1]-t[e])*ts_period/1e6; n++; done[e]=1; }
+    fprintf(stderr,"vkserver-ts %s %d %.3f\n",C->names[d],n,ms); }
+  fprintf(stderr,"vkserver-ts total %u %.3f\n",C->nts-1,
+          (double)(t[C->nts-1]-t[0])*ts_period/1e6);
+  fflush(stderr); free(done); free(t);
+}
+
 static void handle_run_compiled(void){
   uint32_t h; if(!rd_u32(&h)) exit(0);
   if(h>=MAXCOMP || !comp[h].used){ fprintf(stderr,"vkserver: bad compiled %u\n",h); wr_u32(1); fflush(stdout); return; }
@@ -596,6 +632,7 @@ static void handle_run_compiled(void){
   VkSubmitInfo si={VK_STRUCTURE_TYPE_SUBMIT_INFO}; si.commandBufferCount=1; si.pCommandBuffers=&C->cmd;
   VK_CHECK(vkQueueSubmit(queue,1,&si,fence));
   VK_CHECK(vkWaitForFences(dev,1,&fence,VK_TRUE,(uint64_t)6e10));
+  if(C->qp) report_timestamps(C);
   wr_u32(0);
   for(uint32_t o=0;o<C->nout;o++){ uint32_t i=C->outidx[o]; if(!C->ssize[i]) continue;
     void*p; VK_CHECK(vkMapMemory(dev,C->smem[i],0,(VkDeviceSize)C->ssize[i]*4,0,&p));
@@ -608,6 +645,7 @@ static void handle_free_compiled(void){
   if(h<MAXCOMP && comp[h].used){ Compiled *C=&comp[h];
     for(uint32_t i=0;i<C->nslot;i++) if(C->stmp[i]){ vkDestroyBuffer(dev,C->sbuf[i],NULL); vkFreeMemory(dev,C->smem[i],NULL); }
     vkDestroyDescriptorPool(dev,C->pool,NULL);
+    if(C->qp){ vkDestroyQueryPool(dev,C->qp,NULL); free(C->names); C->qp=VK_NULL_HANDLE; }
     vkFreeCommandBuffers(dev,cmdpool,1,&C->cmd);
     free(C->sbuf); free(C->smem); free(C->ssize); free(C->stmp); free(C->outidx);
     C->used=0; }
