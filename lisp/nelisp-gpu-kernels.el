@@ -269,9 +269,10 @@
                        (store (aref HI w) (bitcast-f hw))
                        (store (aref LO w) (bitcast-f lw))))))
       nelisp-gpu-kernels)
-;; C[o] = S[o] * (row o of int8x4 W) . x, x as split by `pack-split-par'.
-(push (cons 'head-int8-split
-            '(:buffers (HI LO GAMMA W S C) :push (out words) :local-size 64
+;; Linears of int8x4 rows for the other representations of the activation:
+;; Y[o] = BIAS[o] + BETA[o] * (row o of W) . x.  Split, as `pack-split-par':
+(push (cons 'linear-int8-split
+            '(:buffers (HI LO GAMMA W BIAS BETA Y) :push (out words) :local-size 64
               :body ((declare o :uint (gid-x))
                      (when (< o out)
                        (declare base :uint (* o words))
@@ -281,9 +282,91 @@
                          (declare u :uint (bitcast-u (aref W (+ base g))))
                          (set ah (+ ah (sdot (bitcast-u (aref HI g)) u)))
                          (set al (+ al (sdot (bitcast-u (aref LO g)) u))))
-                       (store (aref C o)
-                              (* (* (aref S o) (aref GAMMA 0))
-                                 (+ (float ah) (/ (float al) 254.0))))))))
+                       (store (aref Y o)
+                              (+ (aref BIAS o)
+                                 (* (* (aref BETA o) (aref GAMMA 0))
+                                    (+ (float ah) (/ (float al) 254.0)))))))))
+      nelisp-gpu-kernels)
+;; One int8 scale per BLOCK columns: one thread per packed word, the same
+;; rounding as `pack-act-rows'.
+(push (cons 'pack-act-block
+            '(:buffers (X XQ GAMMA) :push (cols ng block) :local-size 64
+              :body ((declare w :uint (gid-x))
+                     (when (< w ng)
+                       (declare b :uint (/ (* w 4) block))
+                       (declare hi :uint (* (+ b 1) block))
+                       (when (> hi cols) (set hi cols))
+                       (declare amax :float 0.0)
+                       (for (j (* b block) hi)
+                         (declare v :float (aref X j))
+                         (when (< v 0.0) (set v (- 0.0 v)))
+                         (when (> v amax) (set amax v)))
+                       (declare gamma :float (/ amax 127.0))
+                       (when (= (* w 4) (* b block)) (store (aref GAMMA b) gamma))
+                       (declare word :uint 0)
+                       (for (l 0 4)
+                         (declare c :uint (+ (* w 4) l))
+                         (declare q :float 0.0)
+                         (when (< c cols)
+                           (when (> gamma 0.0) (set q (/ (aref X c) gamma))))
+                         (declare aq :float q)
+                         (when (< q 0.0) (set aq (- 0.0 q)))
+                         (declare ri :uint (uint (+ aq 0.5)))
+                         (when (> ri 127) (set ri 127))
+                         (when (< q 0.0) (set ri (% (- 256 ri) 256)))
+                         (set word (bor word (<< ri (* l 8)))))
+                       (store (aref XQ w) (bitcast-f word))))))
+      nelisp-gpu-kernels)
+;; WPB is the number of packed words per scale.
+(push (cons 'linear-int8-block
+            '(:buffers (XQ GAMMA W BIAS BETA Y) :push (out words wpb) :local-size 64
+              :body ((declare o :uint (gid-x))
+                     (when (< o out)
+                       (declare base :uint (* o words))
+                       (declare acc :float 0.0)
+                       (for (b 0 (/ words wpb))
+                         (declare a :int 0)
+                         (for (g (* b wpb) (* (+ b 1) wpb))
+                           (set a (+ a (sdot (bitcast-u (aref XQ g))
+                                             (bitcast-u (aref W (+ base g)))))))
+                         (set acc (+ acc (* (aref GAMMA b) (float a)))))
+                       (store (aref Y o) (+ (aref BIAS o) (* (aref BETA o) acc)))))))
+      nelisp-gpu-kernels)
+;; f32 activations.
+(push (cons 'linear-int8-f32
+            '(:buffers (X W BIAS BETA Y) :push (out words) :local-size 64
+              :body ((declare o :uint (gid-x))
+                     (when (< o out)
+                       (declare base :uint (* o words))
+                       (declare acc :float 0.0)
+                       (for (g 0 words)
+                         (declare u :uint (bitcast-u (aref W (+ base g))))
+                         (declare v0 :int (bitcast-i (<< u 24)))
+                         (declare v1 :int (bitcast-i (<< u 16)))
+                         (declare v2 :int (bitcast-i (<< u 8)))
+                         (declare v3 :int (bitcast-i u))
+                         (declare xb :uint (* g 4))
+                         (set acc (+ acc (* (float (>>s v0 24)) (aref X xb))))
+                         (set acc (+ acc (* (float (>>s v1 24)) (aref X (+ xb 1)))))
+                         (set acc (+ acc (* (float (>>s v2 24)) (aref X (+ xb 2)))))
+                         (set acc (+ acc (* (float (>>s v3 24)) (aref X (+ xb 3))))))
+                       (store (aref Y o) (+ (aref BIAS o) (* (aref BETA o) acc)))))))
+      nelisp-gpu-kernels)
+;; Test support: (LG[TG], max LG, sum of exp(LG - max)), from which the host
+;; takes the log probability.
+(push (cons 'logit-at
+            '(:buffers (LG TG OUT) :push (n) :local-size 64
+              :body ((declare idx :uint (gid-x))
+                     (when (= idx 0)
+                       (declare mx :float (aref LG 0))
+                       (for (j 1 n)
+                         (declare v :float (aref LG j))
+                         (when (> v mx) (set mx v)))
+                       (declare z :float 0.0)
+                       (for (k 0 n) (set z (+ z (exp (- (aref LG k) mx)))))
+                       (store (aref OUT 0) (aref LG (uint (aref TG 0))))
+                       (store (aref OUT 1) mx)
+                       (store (aref OUT 2) z)))))
       nelisp-gpu-kernels)
 
 ;; Two-stage argmax: the first of equal maxima wins, as on the CPU.

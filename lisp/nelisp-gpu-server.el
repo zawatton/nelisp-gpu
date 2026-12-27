@@ -88,7 +88,9 @@
                              embed-row-int8 rope-half-pos decode-gqa-scores
                              decode-gqa-softmax decode-gqa-context
                              amax-chunks pack-act-par pack-split-par
-                             head-int8-split argmax-chunks argmax-final)))
+                             linear-int8-split pack-act-block
+                             linear-int8-block linear-int8-f32 logit-at
+                             argmax-chunks argmax-final)))
       (nelisp-gpu-write-kernel k (expand-file-name (format "%s.spv" k) dir)))
     (setq nelisp-gpu--server-kdir dir
           nelisp-gpu--server-out ""
