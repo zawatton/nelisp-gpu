@@ -89,6 +89,10 @@ ternary-kernel: host/vkserver
 upload-file: host/vkserver
 	$(EMACS) -Q --batch -L lisp -l test/upload-file-test.el
 
+# The one-part chunk linear kernels and `logit-at-par' against a CPU product.
+chunk-linear: host/vkserver
+	$(EMACS) -Q --batch -L lisp -l test/chunk-linear-kernel-test.el
+
 # Compile every DSL kernel and validate it; fails if any is invalid or none
 # was checked.  The binaries are left in SPIRV_OUT.
 SPIRV_VAL ?= spirv-val

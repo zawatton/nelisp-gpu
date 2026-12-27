@@ -595,6 +595,36 @@ X = silu(A) * B as `silu-mul' does.  A thread only reads back its own words."
                        (store (aref OUT 2) z)))))
       nelisp-gpu-kernels)
 
+;; As `logit-at', with the work split over one workgroup: each thread takes a
+;; range of the logits, so the sum of exponentials is also more accurate than
+;; one long running sum.
+(push (cons 'logit-at-par
+            '(:buffers (LG TG OUT) :push (n) :local-size 256 :shared ((MB 256) (ZB 256))
+              :body ((declare lid :uint (lid-x))
+                     (declare len :uint (/ (+ n 255) 256))
+                     (declare lo :uint (* lid len))
+                     (declare hi :uint (+ lo len))
+                     (when (> hi n) (set hi n))
+                     (declare m :float -1.0e30)
+                     (for (j lo hi)
+                       (declare v :float (aref LG j))
+                       (when (> v m) (set m v)))
+                     (store-shared MB lid m)
+                     (barrier)
+                     (declare mx :float -1.0e30)
+                     (for (b 0 256) (when (> (aref-shared MB b) mx) (set mx (aref-shared MB b))))
+                     (declare z :float 0.0)
+                     (for (k lo hi) (set z (+ z (exp (- (aref LG k) mx)))))
+                     (store-shared ZB lid z)
+                     (barrier)
+                     (when (= lid 0)
+                       (declare t0 :float 0.0)
+                       (for (c 0 256) (set t0 (+ t0 (aref-shared ZB c))))
+                       (store (aref OUT 0) (aref LG (uint (aref TG 0))))
+                       (store (aref OUT 1) mx)
+                       (store (aref OUT 2) t0)))))
+      nelisp-gpu-kernels)
+
 ;; RMSNorm of rows of length N, neither stage on one thread per row: the sum
 ;; of squares of each CHUNK elements...
 (push (cons 'norm-sums

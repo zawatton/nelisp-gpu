@@ -101,7 +101,7 @@
                              gqa-rows-softmax gqa-block-max gqa-block-exp
                              gqa-block-norm
                              pack-act-block
-                             linear-int8-block linear-int8-f32 logit-at
+                             linear-int8-block linear-int8-f32 logit-at logit-at-par
                              argmax-chunks argmax-final)))
       (nelisp-gpu-write-kernel k (expand-file-name (format "%s.spv" k) dir)))
     (setq nelisp-gpu--server-kdir dir
