@@ -1,4 +1,4 @@
-;;; chunk-linear-kernel-test.el --- one-part chunk linear kernels -*- lexical-binding: t; -*-
+;;; chunk-linear-kernel-test.el --- chunk graph kernels -*- lexical-binding: t; -*-
 
 ;; `split-to-block', `linear-int8-block-tile' and `logit-at-par' against the
 ;; same arithmetic on the CPU.  The tile takes 512 outputs, 8 token rows and 64
@@ -146,6 +146,68 @@
                       (< (abs (- (aref e 2) z)) (* 1.0e-4 z)))
                  0 1))))
 
+;; Chunk attention of 128-wide heads: scores, softmax and context in turn, each
+;; against the CPU form of what the GPU gave it.
+(defun clk--run (buffers outsize name push groups)
+  "Run kernel NAME on the resident BUFFERS, ((HANDLE . SIZE)...), and one output."
+  (let* ((c (nelisp-gpu-server-compile
+             (append (mapcar (lambda (b) (list 'res (car b) (cdr b))) buffers)
+                     (list (cons 'out outsize)))
+             (list (list name (number-sequence 0 (length buffers)) push groups))))
+         (out (car (nelisp-gpu-server-run-compiled (car c) (cdr c)))))
+    (nelisp-gpu-server-free-compiled (car c))
+    out))
+
+(defun clk--attention (rows heads kvheads maxseq pos)
+  (let* ((hd 128) (qdim (* heads hd)) (kvdim (* kvheads hd))
+         (ints (lambda (n) (vconcat (cl-loop repeat n collect (float (- (random 7) 3))))))
+         (q (funcall ints (* rows qdim)))
+         (ck (funcall ints (* maxseq kvdim)))
+         (cv (funcall ints (* maxseq kvdim)))
+         (ns (* rows heads maxseq))
+         (res (lambda (v) (cons (clk--resident v) (length v))))
+         (qh (funcall res q)) (kh (funcall res ck)) (vh (funcall res cv))
+         (ph (funcall res (vector (float pos))))
+         (scores (clk--run (list qh kh ph) ns 'gqa-tile-scores
+                           (list heads kvheads hd maxseq)
+                           (* (/ rows 16) heads (/ (+ maxseq 127) 128))))
+         (sh (funcall res scores))
+         (p (clk--run (list sh ph) ns 'gqa-group-softmax
+                      (list rows heads maxseq) (* rows heads)))
+         (pb (funcall res p))
+         (cx (clk--run (list pb vh ph) (* rows qdim) 'gqa-tile-context
+                       (list heads kvheads hd maxseq) (* (/ rows 16) heads)))
+         (bads 0) (badp 0) (badc 0))
+    (dotimes (r rows)
+      (dotimes (h heads)
+        (let* ((at (* (+ (* r heads) h) maxseq))
+               (off (* (/ h (/ heads kvheads)) hd))
+               (len (+ pos r 1))
+               (mx (cl-loop for k below len maximize (aref scores (+ at k))))
+               (z (cl-loop for k below len sum (exp (- (aref scores (+ at k)) mx)))))
+          (dotimes (k len)
+            (let ((dot 0.0))
+              (dotimes (d hd)
+                (setq dot (+ dot (* (aref q (+ (* r qdim) (* h hd) d))
+                                    (aref ck (+ (* k kvdim) off d))))))
+              (unless (< (abs (- (aref scores (+ at k)) (/ dot (sqrt (float hd))))) 1.0e-4)
+                (setq bads (1+ bads))))
+            (unless (< (abs (- (aref p (+ at k))
+                               (/ (exp (- (aref scores (+ at k)) mx)) z)))
+                       1.0e-5)
+              (setq badp (1+ badp))))
+          (dotimes (d hd)
+            (let ((sum 0.0))
+              (dotimes (k len)
+                (setq sum (+ sum (* (aref p (+ at k)) (aref cv (+ (* k kvdim) off d))))))
+              (unless (< (abs (- (aref cx (+ (* r qdim) (* h hd) d)) sum)) 1.0e-4)
+                (setq badc (1+ badc))))))))
+    (mapc (lambda (b) (nelisp-gpu-server-free (car b))) (list qh kh vh ph sh pb))
+    (let ((what (format "%d rows, %d keys, pos %d" rows maxseq pos)))
+      (clk--ck (concat "gqa-tile-scores " what) bads)
+      (clk--ck (concat "gqa-group-softmax " what) badp)
+      (clk--ck (concat "gqa-tile-context " what) badc))))
+
 (if (not (ignore-errors (nelisp-gpu-server-start) (nelisp-gpu-server-up-p)))
     (princ "SKIP: the GPU server would not start (no Vulkan device?)\n")
   (unwind-protect
@@ -157,7 +219,9 @@
         (clk--tile 1536 192 24 1)
         (clk--tile 1536 192 24 3)
         (clk--logit 1000)
-        (clk--logit 151936))
+        (clk--logit 151936)
+        (clk--attention 16 4 2 140 0)
+        (clk--attention 48 2 1 204 150))
     (nelisp-gpu-server-stop))
   (princ (format "\n%d failure(s)\n" clk--fail))
   (kill-emacs (if (zerop clk--fail) 0 1)))

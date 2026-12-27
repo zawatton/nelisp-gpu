@@ -98,6 +98,8 @@
                              gqa-rows-scores gqa-rows-context
                              pack-split-rows linear-int8-split-rows linear-int8-split-tile pick-row
                              split-to-block linear-int8-block-tile
+                             gqa-tile-scores gqa-group-softmax
+                             gqa-tile-context
                              gqa-rows-softmax gqa-block-max gqa-block-exp
                              gqa-block-norm
                              pack-act-block
