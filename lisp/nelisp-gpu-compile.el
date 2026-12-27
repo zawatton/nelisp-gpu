@@ -200,6 +200,11 @@ disagreed by 7.7e+30 on a real one."
     (nelisp-gpu--emit 81 (list (nelisp-gpu--type :uint) id v comp))
     (cons id :uint)))
 
+(defun nelisp-gpu--check-binary (e)
+  "Signal an error unless the operator form E has exactly two operands."
+  (unless (= (length e) 3)
+    (error "nelisp-gpu: %S takes two operands: %S" (car e) e)))
+
 (defun nelisp-gpu--lower (e)
   (cond
    ((integerp e) (cons (nelisp-gpu--const-uint e) :uint))
@@ -240,6 +245,7 @@ disagreed by 7.7e+30 on a real one."
       (nelisp-gpu--emit 61 (list (nelisp-gpu--type :float) id pid))
       (cons id :float)))
    ((memq (car-safe e) '(+ - * / %))
+    (nelisp-gpu--check-binary e)
     (let* ((a (nelisp-gpu--lower (nth 1 e))) (b (nelisp-gpu--lower (nth 2 e)))
            (ty (cdr a)) (id (nelisp-gpu--newid)))
       (unless (eq (cdr a) (cdr b))
@@ -254,6 +260,7 @@ disagreed by 7.7e+30 on a real one."
    ;; for a single cycle, and an arithmetic shift sign-extends the field for
    ;; free, which is why the format stores -1 as two's-complement 11.
    ((memq (car-safe e) '(& bor bxor << >> >>s))
+    (nelisp-gpu--check-binary e)
     (let* ((a (nelisp-gpu--lower (nth 1 e))) (b (nelisp-gpu--lower (nth 2 e)))
            (id (nelisp-gpu--newid))
            (op (pcase (car e)
@@ -327,6 +334,7 @@ disagreed by 7.7e+30 on a real one."
           (nelisp-gpu--emit 110 (list (nelisp-gpu--type :uint) id (car a))) ; ConvertFToU
           (cons id :uint)))))
    ((memq (car-safe e) '(< <= > >= =))
+    (nelisp-gpu--check-binary e)
     (let* ((a (nelisp-gpu--lower (nth 1 e))) (b (nelisp-gpu--lower (nth 2 e)))
            (id (nelisp-gpu--newid)))
       (nelisp-gpu--emit (nelisp-gpu--cmp-op (car e) (eq (cdr a) :float))

@@ -107,6 +107,13 @@
            (format "%d of %d grew%s" bad n
                    (if (zerop bad) "" (format ", worst ratio %.3e at %.3e" worst at)))))
 
+;; A binary operator once dropped its third operand without a word.
+(dolist (form '((+ 1 2 3) (- 1) (& 1 2 3) (<< 1 2 3) (< 1 2 3)))
+  (f32--ck (format "%S is refused" form)
+           (condition-case err
+               (progn (nelisp-gpu--lower form) nil)
+             (error (string-match-p "two operands" (error-message-string err))))))
+
 (princ (format "\n%s: %d failure(s)\n"
                (if (zerop f32--fail) "f32 OK" "f32") f32--fail))
 (when (> f32--fail 0) (kill-emacs 1))
