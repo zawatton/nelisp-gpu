@@ -19,7 +19,10 @@ NN      ?= 512
 # that codec alone and 1.6x on a whole transformer block.  The rule is
 # per-file so `make' recompiles only what changed, because a .elc that is
 # older than its .el is still preferred by `load' and only warns.
-GPU_ELC := $(patsubst %.el,%.elc,$(wildcard lisp/*.el))
+# The NVIDIA driver files run on NeLisp from source and need its ioctl
+# library, so Emacs does not compile them.
+GPU_ELC := $(patsubst %.el,%.elc,\
+  $(filter-out lisp/nelisp-gpu-nv%.el,$(wildcard lisp/*.el)))
 
 lisp/%.elc: lisp/%.el
 	$(EMACS) -Q --batch -L lisp \
@@ -112,3 +115,30 @@ clean:
 # and timestamps (NELISP_GPU_TIMESTAMPS=1).
 host/vkserver-decode: host/vkserver.c host/vkfeatures.h
 	$(CC) -O2 host/vkserver.c -lvulkan -o $@
+
+# User-space NVIDIA driver, read-only queries.  NELISP is the NeLisp
+# binary; NL_FFI is the directory that holds nelisp-os-ioctl.el; OGKM is a
+# checkout of NVIDIA/open-gpu-kernel-modules at tag 550.163.01.
+NELISP ?= nelisp
+NL_FFI ?=
+OGKM   ?=
+# NV_OPEN_CARD=1 lets the driver open /dev/nvidiaN to allocate a device.
+NV_OPEN_CARD ?= 0
+NV_RUN = ulimit -v 8388608; NELISP_NL_FFI='$(NL_FFI)' \
+  NELISP_NV_OPEN_CARD='$(NV_OPEN_CARD)'
+
+.PHONY: nv-info nv-test nv-abi-check
+
+nv-info:
+	$(NV_RUN) $(NELISP) --load tools/nv-info.el
+
+nv-test:
+	$(NV_RUN) $(NELISP) --load test/nv-driver-test.el
+
+nv-abi-check:
+	@test -n '$(OGKM)' || { echo 'set OGKM to the 550.163.01 headers'; exit 1; }
+	d=$$(mktemp -d) || exit 1; trap 'rm -rf "$$d"' EXIT; \
+	$(CC) -Wall -I '$(OGKM)/src/common/sdk/nvidia/inc' -I '$(OGKM)/src/common/inc' \
+	  -I '$(OGKM)/src/nvidia/arch/nvalloc/unix/include' \
+	  -o "$$d/abi" tools/nv-abi-check.c && \
+	$(NV_RUN) NV_ABI_BIN="$$d/abi" $(NELISP) --load tools/nv-abi-check.el
