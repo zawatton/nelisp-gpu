@@ -89,6 +89,9 @@
                              decode-gqa-softmax decode-gqa-context
                              amax-chunks pack-act-par pack-split-par
                              linear-int8-split interleave-rows norm-sums norm-apply
+                             embed-rows-int8 rope-half-rows cache-append-rows
+                             gqa-rows-scores gqa-rows-softmax gqa-rows-context
+                             pack-split-rows linear-int8-split-rows pick-row
                              pack-act-block
                              linear-int8-block linear-int8-f32 logit-at
                              argmax-chunks argmax-final)))
