@@ -826,6 +826,9 @@ X = silu(A) * B as `silu-mul' does.  A thread only reads back its own words."
 ;; memory once, so each weight word is read once per four rows and the
 ;; activations once per workgroup instead of once per thread.  ROWS is a
 ;; multiple of 4 and OUT of 64.  Six times the speed of one row per thread.
+;; Group order decides the speed: NEAR neighbouring workgroups take the same 64
+;; outputs for successive row groups, so their weights are still in L2.  NEAR
+;; must divide ROWS/4; 1 streams the whole matrix once per four rows.
 (let ((acc nil) (add nil) (out nil))
   (dotimes (r 4)
     (let ((ah (intern (format "ah%d" r))) (al (intern (format "al%d" r))))
@@ -839,11 +842,14 @@ X = silu(A) * B as `silu-mul' does.  A thread only reads back its own words."
                                     (* (* (aref BETA o) (aref GAMMA (+ first ,r)))
                                        (+ (float ,ah) (/ (float ,al) 254.0))))))))))
   (push (cons 'linear-int8-split-rows
-              `(:buffers (HI LO GAMMA W BIAS BETA Y) :push (out words) :local-size 64
+              `(:buffers (HI LO GAMMA W BIAS BETA Y) :push (out words near) :local-size 64
                 :shared ((A 512))
                 :body ((declare idx :uint (gid-x))
-                       (declare o :uint (% idx out))
-                       (declare first :uint (* (/ idx out) 4))
+                       (declare wg :uint (/ idx 64))
+                       (declare nb :uint (/ out 64))
+                       (declare o :uint (+ (* (% (/ wg near) nb) 64) (% idx 64)))
+                       (declare first :uint
+                                (* (+ (* (/ wg (* near nb)) near) (% wg near)) 4))
                        (declare base :uint (+ (* (/ o 32) (* 32 words)) (% o 32)))
                        ,@acc
                        (for (b 0 (/ words 64))
