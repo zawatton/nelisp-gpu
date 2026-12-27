@@ -291,7 +291,7 @@
 (defun nelisp-gpu--vector-split-spec (normp &optional pre)
   "Kernel packing a vector as `pack-split-par' does, in a single workgroup.
 With NORMP the vector is first RMSNorm'ed as by `norm-sums' and `norm-apply'
-\(sums of 32 squares, then their sum) into Y; COLS is then at most 2048.
+\(sums of 32 squares, then their sum) into Y; COLS is then at most 4096.
 PRE `add' first writes X = X0 + X1 as `add2' does; PRE `silu' first writes
 X = silu(A) * B as `silu-mul' does.  A thread only reads back its own words."
   (let* ((val (if normp '(* (* (aref X c) scale) (aref G c)) '(aref X c)))
@@ -309,7 +309,7 @@ X = silu(A) * B as `silu-mul' does.  A thread only reads back its own words."
      :buffers (append (and pre '(X0 X1))
                       (if normp '(X G Y HI LO GAMMA) '(X HI LO GAMMA)))
      :push '(cols) :local-size 256
-     :shared (if normp '((SQ 2048) (S 64) (A 256) (B 16)) '((A 256) (B 16)))
+     :shared (if normp '((SQ 4096) (S 128) (A 256) (B 16)) '((A 256) (B 16)))
      :body
      `((declare lid :uint (lid-x))
        (declare ng :uint (/ cols 4))
@@ -323,12 +323,15 @@ X = silu(A) * B as `silu-mul' does.  A thread only reads back its own words."
                        '(for (l 0 4)
                           (declare i :uint (+ (* w 4) l))
                           (declare t0 :float (aref X i))
-                          (store-shared SQ i (* t0 t0))))
+                          (store-shared SQ i t0)))
              (barrier)
              (when (< (* lid 32) cols)
                (declare cs :float 0.0)
+               ;; Accumulate as `norm-sums' does, so that the device may
+               ;; contract the same multiply and add.
                (for (j (* lid 32) (+ (* lid 32) 32))
-                 (set cs (+ cs (aref-shared SQ j))))
+                 (declare v :float (aref-shared SQ j))
+                 (set cs (+ cs (* v v))))
                (store-shared S lid cs))
              (barrier)
              (declare ss :float 0.0)
@@ -388,6 +391,35 @@ X = silu(A) * B as `silu-mul' does.  A thread only reads back its own words."
                     (set lw (bor lw (<< li (* l2 8)))))
                  `(store (aref HI w) (bitcast-f hw))
                  `(store (aref LO w) (bitcast-f lw)))))))
+;; The same for a batch, one workgroup per row: dispatch ROWS groups.  Every
+;; vector buffer holds ROWS vectors and GAMMA one scale per row; G is shared.
+(defun nelisp-gpu--row-offsets (form)
+  "FORM with its vector references moved to the row of the workgroup."
+  (pcase form
+    (`(aref ,(and buf (or 'X 'X0 'X1 'Y)) ,i)
+     `(aref ,buf (+ rb ,(nelisp-gpu--row-offsets i))))
+    (`(aref ,(and buf (or 'HI 'LO)) ,i)
+     `(aref ,buf (+ wb ,(nelisp-gpu--row-offsets i))))
+    (`(aref GAMMA ,_) '(aref GAMMA (wgid-x)))
+    ((pred consp) (cons (nelisp-gpu--row-offsets (car form))
+                        (nelisp-gpu--row-offsets (cdr form))))
+    (_ form)))
+(defun nelisp-gpu--row-split-spec (normp &optional pre)
+  "The batched form of `nelisp-gpu--vector-split-spec'."
+  (let* ((spec (nelisp-gpu--vector-split-spec normp pre))
+         (body (plist-get spec :body)))
+    (plist-put spec :body
+               (append '((declare rb :uint (* (wgid-x) cols))
+                         (declare wb :uint (* (wgid-x) (/ cols 4))))
+                       (nelisp-gpu--row-offsets body)))))
+(push (cons 'pack-split-each (nelisp-gpu--row-split-spec nil))
+      nelisp-gpu-kernels)
+(push (cons 'norm-pack-split-each (nelisp-gpu--row-split-spec t))
+      nelisp-gpu-kernels)
+(push (cons 'add-norm-pack-split-each (nelisp-gpu--row-split-spec t 'add))
+      nelisp-gpu-kernels)
+(push (cons 'silu-pack-split-each (nelisp-gpu--row-split-spec nil 'silu))
+      nelisp-gpu-kernels)
 (push (cons 'pack-split-one (nelisp-gpu--vector-split-spec nil))
       nelisp-gpu-kernels)
 (push (cons 'norm-pack-split (nelisp-gpu--vector-split-spec t))
