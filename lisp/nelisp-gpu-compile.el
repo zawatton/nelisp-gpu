@@ -78,6 +78,13 @@ Dependencies are built first so they precede KEY in the binary stream."
           (:uint   (nelisp-gpu--global 21 (list id 32 0)))
           (:int    (nelisp-gpu--global 21 (list id 32 1)))   ; signed 32-bit (for OpSDot)
           (:float  (nelisp-gpu--global 22 (list id 32)))
+          (:v4float (nelisp-gpu--global 23 (list id (nelisp-gpu--type :float) 4)))
+          (:rtarr4 (nelisp-gpu--global 29 (list id (nelisp-gpu--type :v4float)))
+                   (nelisp-gpu--deco 71 (list id 6 16)))         ; ArrayStride 16
+          (:ssbo4  (let ((arr (nelisp-gpu--type :rtarr4)))
+                     (nelisp-gpu--global 30 (list id arr))
+                     (nelisp-gpu--deco 71 (list id 3))
+                     (nelisp-gpu--deco 72 (list id 0 35 0))))
           (:v3uint (nelisp-gpu--global 23 (list id (nelisp-gpu--type :uint) 3)))
           (:fnvoid (nelisp-gpu--global 33 (list id (nelisp-gpu--type :void))))
           (:rtarr  (nelisp-gpu--global 29 (list id (nelisp-gpu--type :float)))
@@ -193,6 +200,7 @@ disagreed by 7.7e+30 on a real one."
 (defvar nelisp-gpu--lid)
 (defvar nelisp-gpu--wgid)
 (defvar nelisp-gpu--shared)
+(defvar nelisp-gpu--bufs4) ; alist NAME -> vec4 view of the buffer
 (defun nelisp-gpu--builtin-comp (var comp)
   "Load component COMP of v3uint builtin VAR -> (id . :uint)."
   (let ((v (nelisp-gpu--newid)) (id (nelisp-gpu--newid)))
@@ -409,6 +417,23 @@ disagreed by 7.7e+30 on a real one."
          (nelisp-gpu--store-local var (cons id :uint)))
        (nelisp-gpu--emit 249 (list lh))
        (nelisp-gpu--emit 248 (list lm))))
+    ;; (load4 BUF INDEX A B C D): four floats at INDEX, a multiple of four,
+    ;; in one load through a vec4 view of BUF, into the float locals A to D.
+    (`load4
+     (let* ((var (cdr (assq (nth 1 s) nelisp-gpu--bufs4)))
+            (idx (car (nelisp-gpu--lower (nth 2 s))))
+            (at (nelisp-gpu--newid)) (pid (nelisp-gpu--newid))
+            (vec (nelisp-gpu--newid)) (k 0))
+       (nelisp-gpu--emit 194 (list (nelisp-gpu--type :uint) at idx
+                                   (nelisp-gpu--const-uint 2)))
+       (nelisp-gpu--emit 65 (list (nelisp-gpu--type '(:ptr 2 :v4float)) pid var
+                                  (nelisp-gpu--const-uint 0) at))
+       (nelisp-gpu--emit 61 (list (nelisp-gpu--type :v4float) vec pid))
+       (dolist (name (nthcdr 3 s))
+         (let ((id (nelisp-gpu--newid)))
+           (nelisp-gpu--emit 81 (list (nelisp-gpu--type :float) id vec k))
+           (nelisp-gpu--store-local name (cons id :float))
+           (setq k (1+ k))))))
     (`store-shared
      (let* ((sv (cdr (assq (nth 1 s) nelisp-gpu--shared)))
             (idx (car (nelisp-gpu--lower (nth 2 s))))
@@ -459,7 +484,8 @@ disagreed by 7.7e+30 on a real one."
          (nelisp-gpu--env nil) (nelisp-gpu--bufs nil)
          (nelisp-gpu--push nil) (nelisp-gpu--pcvar nil)
          (nelisp-gpu--gid nil) (nelisp-gpu--main nil) (nelisp-gpu--glsl nil)
-         (nelisp-gpu--lid nil) (nelisp-gpu--wgid nil) (nelisp-gpu--shared nil))
+         (nelisp-gpu--lid nil) (nelisp-gpu--wgid nil) (nelisp-gpu--shared nil)
+         (nelisp-gpu--bufs4 nil))
     (setq nelisp-gpu--main (nelisp-gpu--newid))
     (setq nelisp-gpu--gid (nelisp-gpu--newid))
     (setq nelisp-gpu--glsl (nelisp-gpu--newid))
@@ -484,6 +510,12 @@ disagreed by 7.7e+30 on a real one."
           (nelisp-gpu--deco 71 (list v 34 0))     ; DescriptorSet 0
           (nelisp-gpu--deco 71 (list v 33 i))     ; Binding i
           (push (cons b v) nelisp-gpu--bufs))
+        (when (memq b (plist-get spec :vec4))
+          (let ((v4 (nelisp-gpu--newid)))
+            (nelisp-gpu--global 59 (list (nelisp-gpu--type '(:ptr 2 :ssbo4)) v4 2))
+            (nelisp-gpu--deco 71 (list v4 34 0))
+            (nelisp-gpu--deco 71 (list v4 33 i))
+            (push (cons b v4) nelisp-gpu--bufs4)))
         (cl-incf i)))
     ;; push-constant block
     (when push
