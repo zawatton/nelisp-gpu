@@ -84,7 +84,11 @@
                              attn-causal-gqa pack-act-rows
                              rmsnorm-heads rope-half add2
                              gather-spike scatter-spike
-                             cache-append-paged decode-attn-paged)))
+                             cache-append-paged decode-attn-paged
+                             embed-row-int8 rope-half-pos decode-gqa-scores
+                             decode-gqa-softmax decode-gqa-context
+                             amax-chunks pack-act-par pack-split-par
+                             head-int8-split argmax-chunks argmax-final)))
       (nelisp-gpu-write-kernel k (expand-file-name (format "%s.spv" k) dir)))
     (setq nelisp-gpu--server-kdir dir
           nelisp-gpu--server-out ""

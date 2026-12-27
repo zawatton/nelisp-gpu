@@ -107,6 +107,215 @@
                  (store (aref C (+ (* row N) col)) acc)))))))
   "Alist of NAME -> kernel spec plist.")
 
+;; --- cached decode of an int8 model, one token per submit -------------------
+;; Embedding row TOK[0] of an int8x4 table: W is rows x WORDS packed lanes,
+;; S the per-row scale.
+(push (cons 'embed-row-int8
+            '(:buffers (TOK W S C) :push (dim words) :local-size 64
+              :body ((declare idx :uint (gid-x))
+                     (when (< idx dim)
+                       (declare tk :uint (uint (aref TOK 0)))
+                       (declare u :uint (bitcast-u (aref W (+ (* tk words) (/ idx 4)))))
+                       (declare v :int (bitcast-i (<< u (- 24 (* (% idx 4) 8)))))
+                       (store (aref C idx) (* (float (>>s v 24)) (aref S tk)))))))
+      nelisp-gpu-kernels)
+
+;; `rope-half' for a single position read from POS[0] at run time.
+(push (cons 'rope-half-pos
+            '(:buffers (X POS Y) :push (nheads hd rbase) :local-size 64
+              :body ((declare idx :uint (gid-x))
+                     (declare half :uint (/ hd 2))
+                     (when (< idx (* nheads half))
+                       (declare m :uint (% idx half))
+                       (declare b0 :uint (* (/ idx half) hd))
+                       (declare ex :float (/ (* 2.0 (float m)) (float hd)))
+                       (declare theta :float (/ (aref POS 0) (pow (bitcast-f rbase) ex)))
+                       (declare c :float (cos theta))
+                       (declare s :float (sin theta))
+                       (declare a0 :float (aref X (+ b0 m)))
+                       (declare a1 :float (aref X (+ b0 (+ m half))))
+                       (store (aref Y (+ b0 m)) (- (* a0 c) (* a1 s)))
+                       (store (aref Y (+ b0 (+ m half))) (+ (* a1 c) (* a0 s)))))))
+      nelisp-gpu-kernels)
+
+;; Single-query GQA over a KV cache (MAXSEQ x KVHEADS*HD), head-dim independent
+;; of the model width.  Scores: one thread per (head, key).
+(push (cons 'decode-gqa-scores
+            '(:buffers (Q CK POS S) :push (heads kvheads hd maxseq) :local-size 64
+              :body ((declare idx :uint (gid-x))
+                     (when (< idx (* heads maxseq))
+                       (declare h :uint (/ idx maxseq))
+                       (declare j :uint (% idx maxseq))
+                       (when (<= j (uint (aref POS 0)))
+                         (declare qb :uint (* h hd))
+                         (declare kb :uint (+ (* j (* kvheads hd))
+                                              (* (/ h (/ heads kvheads)) hd)))
+                         (declare acc :float 0.0)
+                         (for (t 0 hd)
+                           (set acc (+ acc (* (aref Q (+ qb t)) (aref CK (+ kb t))))))
+                         (store (aref S idx) (/ acc (sqrt (float hd)))))))))
+      nelisp-gpu-kernels)
+;; One thread per head.
+(push (cons 'decode-gqa-softmax
+            '(:buffers (S POS P) :push (heads maxseq) :local-size 64
+              :body ((declare h :uint (gid-x))
+                     (when (< h heads)
+                       (declare len :uint (+ (uint (aref POS 0)) 1))
+                       (declare base :uint (* h maxseq))
+                       (declare mx :float -1.0e30)
+                       (for (j 0 len)
+                         (declare v :float (aref S (+ base j)))
+                         (when (> v mx) (set mx v)))
+                       (declare z :float 0.0)
+                       (for (j2 0 len)
+                         (set z (+ z (exp (- (aref S (+ base j2)) mx)))))
+                       (for (j3 0 len)
+                         (store (aref P (+ base j3))
+                                (/ (exp (- (aref S (+ base j3)) mx)) z)))))))
+      nelisp-gpu-kernels)
+;; One thread per (head, t).
+(push (cons 'decode-gqa-context
+            '(:buffers (P CV POS C) :push (heads kvheads hd maxseq) :local-size 64
+              :body ((declare idx :uint (gid-x))
+                     (when (< idx (* heads hd))
+                       (declare h :uint (/ idx hd))
+                       (declare t :uint (% idx hd))
+                       (declare len :uint (+ (uint (aref POS 0)) 1))
+                       (declare kvdim :uint (* kvheads hd))
+                       (declare off :uint (+ (* (/ h (/ heads kvheads)) hd) t))
+                       (declare acc :float 0.0)
+                       (for (j 0 len)
+                         (set acc (+ acc (* (aref P (+ (* h maxseq) j))
+                                            (aref CV (+ (* j kvdim) off))))))
+                       (store (aref C idx) acc)))))
+      nelisp-gpu-kernels)
+
+;; `pack-act-rows' for one long row, in parallel.  It walks a whole row on one
+;; thread, which at one token is most of a step.  The same rounding, so the
+;; same bytes.  First the maximum magnitude of each CHUNK elements...
+(push (cons 'amax-chunks
+            '(:buffers (X M) :push (cols chunk) :local-size 64
+              :body ((declare c :uint (gid-x))
+                     (when (< (* c chunk) cols)
+                       (declare hi :uint (+ (* c chunk) chunk))
+                       (when (> hi cols) (set hi cols))
+                       (declare amax :float 0.0)
+                       (for (j (* c chunk) hi)
+                         (declare v :float (aref X j))
+                         (when (< v 0.0) (set v (- 0.0 v)))
+                         (when (> v amax) (set amax v)))
+                       (store (aref M c) amax)))))
+      nelisp-gpu-kernels)
+;; ...then one thread per packed word.
+(push (cons 'pack-act-par
+            '(:buffers (X M XQ GAMMA) :push (cols ng nchunk) :local-size 64
+              :body ((declare w :uint (gid-x))
+                     (when (< w ng)
+                       (declare amax :float 0.0)
+                       (for (i 0 nchunk)
+                         (when (> (aref M i) amax) (set amax (aref M i))))
+                       (declare gamma :float (/ amax 127.0))
+                       (when (= w 0) (store (aref GAMMA 0) gamma))
+                       (declare word :uint 0)
+                       (for (l 0 4)
+                         (declare c :uint (+ (* w 4) l))
+                         (declare q :float 0.0)
+                         (when (< c cols)
+                           (when (> gamma 0.0) (set q (/ (aref X c) gamma))))
+                         (declare aq :float q)
+                         (when (< q 0.0) (set aq (- 0.0 q)))
+                         (declare ri :uint (uint (+ aq 0.5)))
+                         (when (> ri 127) (set ri 127))
+                         (when (< q 0.0) (set ri (% (- 256 ri) 256)))
+                         (set word (bor word (<< ri (* l 8)))))
+                       (store (aref XQ w) (bitcast-f word))))))
+      nelisp-gpu-kernels)
+;; The same with a second byte holding the rounding residual in 254ths, so a
+;; DP4A head sees about fifteen bits of activation: x ~ gamma (hi + lo/254).
+(push (cons 'pack-split-par
+            '(:buffers (X M HI LO GAMMA) :push (cols ng nchunk) :local-size 64
+              :body ((declare w :uint (gid-x))
+                     (when (< w ng)
+                       (declare amax :float 0.0)
+                       (for (i 0 nchunk)
+                         (when (> (aref M i) amax) (set amax (aref M i))))
+                       (declare gamma :float (/ amax 127.0))
+                       (when (= w 0) (store (aref GAMMA 0) gamma))
+                       (declare hw :uint 0)
+                       (declare lw :uint 0)
+                       (for (l 0 4)
+                         (declare c :uint (+ (* w 4) l))
+                         (declare q :float 0.0)
+                         (when (< c cols)
+                           (when (> gamma 0.0) (set q (/ (aref X c) gamma))))
+                         (declare aq :float q)
+                         (when (< q 0.0) (set aq (- 0.0 q)))
+                         (declare ri :uint (uint (+ aq 0.5)))
+                         (when (> ri 127) (set ri 127))
+                         (declare res :float (* (- aq (float ri)) 254.0))
+                         (declare ar :float res)
+                         (when (< res 0.0) (set ar (- 0.0 res)))
+                         (declare li :uint (uint (+ ar 0.5)))
+                         (when (> li 127) (set li 127))
+                         ;; the residual's sign is relative to the magnitude
+                         (declare neg :uint 0)
+                         (when (< q 0.0) (set neg 1))
+                         (declare lneg :uint neg)
+                         (when (< res 0.0) (set lneg (- 1 neg)))
+                         (when (= neg 1) (set ri (% (- 256 ri) 256)))
+                         (when (= lneg 1) (set li (% (- 256 li) 256)))
+                         (set hw (bor hw (<< ri (* l 8))))
+                         (set lw (bor lw (<< li (* l 8)))))
+                       (store (aref HI w) (bitcast-f hw))
+                       (store (aref LO w) (bitcast-f lw))))))
+      nelisp-gpu-kernels)
+;; C[o] = S[o] * (row o of int8x4 W) . x, x as split by `pack-split-par'.
+(push (cons 'head-int8-split
+            '(:buffers (HI LO GAMMA W S C) :push (out words) :local-size 64
+              :body ((declare o :uint (gid-x))
+                     (when (< o out)
+                       (declare base :uint (* o words))
+                       (declare ah :int 0)
+                       (declare al :int 0)
+                       (for (g 0 words)
+                         (declare u :uint (bitcast-u (aref W (+ base g))))
+                         (set ah (+ ah (sdot (bitcast-u (aref HI g)) u)))
+                         (set al (+ al (sdot (bitcast-u (aref LO g)) u))))
+                       (store (aref C o)
+                              (* (* (aref S o) (aref GAMMA 0))
+                                 (+ (float ah) (/ (float al) 254.0))))))))
+      nelisp-gpu-kernels)
+
+;; Two-stage argmax: the first of equal maxima wins, as on the CPU.
+(push (cons 'argmax-chunks
+            '(:buffers (X V I) :push (n chunk) :local-size 64
+              :body ((declare c :uint (gid-x))
+                     (when (< (* c chunk) n)
+                       (declare lo :uint (* c chunk))
+                       (declare hi :uint (+ lo chunk))
+                       (when (> hi n) (set hi n))
+                       (declare best :float (aref X lo))
+                       (declare bi :uint lo)
+                       (for (j lo hi)
+                         (declare v :float (aref X j))
+                         (when (> v best) (set best v) (set bi j)))
+                       (store (aref V c) best)
+                       (store (aref I c) (float bi))))))
+      nelisp-gpu-kernels)
+;; OUT = (index, value).
+(push (cons 'argmax-final
+            '(:buffers (V I OUT) :push (m) :local-size 64
+              :body ((declare idx :uint (gid-x))
+                     (when (= idx 0)
+                       (declare best :float (aref V 0))
+                       (declare bi :float (aref I 0))
+                       (for (j 1 m)
+                         (declare v :float (aref V j))
+                         (when (> v best) (set best v) (set bi (aref I j))))
+                       (store (aref OUT 0) bi)
+                       (store (aref OUT 1) best)))))
+      nelisp-gpu-kernels)
+
 (defun nelisp-gpu-kernel-spec (name)
   (or (cdr (assq name nelisp-gpu-kernels))
       (error "nelisp-gpu: no kernel %S" name)))
