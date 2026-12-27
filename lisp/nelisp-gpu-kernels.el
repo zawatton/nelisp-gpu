@@ -954,6 +954,72 @@ X = silu(A) * B as `silu-mul' does.  A thread only reads back its own words."
                        ,@out)))
         nelisp-gpu-kernels))
 
+;; `linear-int8-split-rows' with a tile per thread: four adjacent rows of W,
+;; which one `load4' brings, by eight token rows.  A weight word is loaded once
+;; per eight rows and an activation word shared by four outputs, so the dot
+;; products, not the loads, take the time.  Same integer sums, so the same
+;; result.  OUT is a multiple of 512, ROWS of 8; NEAR divides ROWS/8.
+(push (cons 'linear-int8-split-tile
+            (let (decl loads uses stores)
+              (dotimes (j 4)
+                (dotimes (r 8)
+                  (dolist (q '("h" "l"))
+                    (push `(declare ,(intern (format "s%s%d-%d" q j r)) :int 0) decl))))
+              (dotimes (x 2)
+                (let (fs)
+                  (dotimes (j 4)
+                    (let ((f (intern (format "f%d-%d" x j))))
+                      (push `(declare ,f :float 0.0) decl)
+                      (push f fs)))
+                  (push `(load4 W (+ base (* (+ (* b 64) (+ g0 ,x)) 32)) ,@(reverse fs)) loads))
+                (dotimes (j 4)
+                  (push `(declare ,(intern (format "w%d-%d" x j)) :uint
+                                  (bitcast-u ,(intern (format "f%d-%d" x j))))
+                        loads)))
+              (dotimes (x 2)
+                (dotimes (r 8)
+                  (dotimes (q 2)
+                    (let ((a (intern (format "a%d-%d-%d" x r q))))
+                      (push `(declare ,a :uint
+                                      (bitcast-u (aref-shared A (+ (+ ,(* (+ (* r 2) q) 64) g0) ,x))))
+                            uses)
+                      (dotimes (j 4)
+                        (let ((s (intern (format "s%s%d-%d" (if (= q 0) "h" "l") j r))))
+                          (push `(set ,s (+ ,s (sdot ,a ,(intern (format "w%d-%d" x j))))) uses)))))))
+              (dotimes (j 4)
+                (dotimes (r 8)
+                  (push `(store (aref Y (+ (* (+ first ,r) out) (+ o ,j)))
+                                (+ (aref BIAS (+ o ,j))
+                                   (* (* (aref BETA (+ o ,j)) (aref GAMMA (+ first ,r)))
+                                      (+ (float ,(intern (format "sh%d-%d" j r)))
+                                         (/ (float ,(intern (format "sl%d-%d" j r))) 254.0)))))
+                        stores)))
+              `(:buffers (HI LO GAMMA W BIAS BETA Y) :push (out words near) :local-size 128
+                :vec4 (W) :shared ((A 1024))
+                :body ((declare idx :uint (gid-x))
+                       (declare wg :uint (/ idx 128))
+                       (declare nb :uint (/ out 512))
+                       (declare o :uint (+ (* (% (/ wg near) nb) 512) (* (% idx 128) 4)))
+                       (declare first :uint
+                                (* (+ (* (/ wg (* near nb)) near) (% wg near)) 8))
+                       (declare base :uint (+ (* (/ o 32) (* 32 words)) (% o 32)))
+                       ,@(nreverse decl)
+                       (for (b 0 (/ words 64))
+                         (for (k 0 8)
+                           (declare e :uint (+ (% idx 128) (* k 128)))
+                           (declare at :uint (+ (* (+ first (/ e 128)) words)
+                                                (+ (* b 64) (% e 64))))
+                           (when (< (% e 128) 64) (store-shared A e (aref HI at)))
+                           (when (>= (% e 128) 64) (store-shared A e (aref LO at))))
+                         (barrier)
+                         (for (s 0 32)
+                           (declare g0 :uint (* s 2))
+                           ,@(nreverse loads)
+                           ,@(nreverse uses))
+                         (barrier))
+                       ,@(nreverse stores)))))
+      nelisp-gpu-kernels)
+
 ;; The last valid row of a chunk, for the head.
 (push (cons 'pick-row
             '(:buffers (X LAST Y) :push (n) :local-size 64

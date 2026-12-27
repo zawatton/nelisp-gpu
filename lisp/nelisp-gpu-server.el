@@ -96,7 +96,7 @@
                              norm-rows interleave-rows norm-sums norm-apply
                              embed-rows-int8 rope-half-rows cache-append-rows
                              gqa-rows-scores gqa-rows-context
-                             pack-split-rows linear-int8-split-rows pick-row
+                             pack-split-rows linear-int8-split-rows linear-int8-split-tile pick-row
                              gqa-rows-softmax gqa-block-max gqa-block-exp
                              gqa-block-norm
                              pack-act-block
