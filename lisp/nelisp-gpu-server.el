@@ -88,7 +88,8 @@
                              embed-row-int8 rope-half-pos decode-gqa-scores
                              decode-gqa-softmax decode-gqa-context
                              amax-chunks pack-act-par pack-split-par
-                             linear-int8-split interleave-rows pack-act-block
+                             linear-int8-split interleave-rows norm-sums norm-apply
+                             pack-act-block
                              linear-int8-block linear-int8-f32 logit-at
                              argmax-chunks argmax-final)))
       (nelisp-gpu-write-kernel k (expand-file-name (format "%s.spv" k) dir)))

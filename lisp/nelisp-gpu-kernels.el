@@ -385,6 +385,33 @@
                        (store (aref OUT 2) z)))))
       nelisp-gpu-kernels)
 
+;; RMSNorm of rows of length N, neither stage on one thread per row: the sum
+;; of squares of each CHUNK elements...
+(push (cons 'norm-sums
+            '(:buffers (X M) :push (total chunk) :local-size 64
+              :body ((declare c :uint (gid-x))
+                     (when (< (* c chunk) total)
+                       (declare ss :float 0.0)
+                       (for (j (* c chunk) (+ (* c chunk) chunk))
+                         (declare v :float (aref X j))
+                         (set ss (+ ss (* v v))))
+                       (store (aref M c) ss)))))
+      nelisp-gpu-kernels)
+;; ...then one thread per element, with the epsilon of `rmsnorm-istd'.
+(push (cons 'norm-apply
+            '(:buffers (X M G Y) :push (total n chunk) :local-size 64
+              :body ((declare idx :uint (gid-x))
+                     (when (< idx total)
+                       (declare per :uint (/ n chunk))
+                       (declare first :uint (* (/ idx n) per))
+                       (declare ss :float 0.0)
+                       (for (k first (+ first per)) (set ss (+ ss (aref M k))))
+                       (store (aref Y idx)
+                              (* (* (aref X idx)
+                                    (/ 1.0 (sqrt (+ (/ ss (float n)) 0.000001))))
+                                 (aref G (% idx n))))))))
+      nelisp-gpu-kernels)
+
 ;; Two-stage argmax: the first of equal maxima wins, as on the CPU.
 (push (cons 'argmax-chunks
             '(:buffers (X V I) :push (n chunk) :local-size 64
