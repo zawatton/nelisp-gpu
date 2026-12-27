@@ -286,22 +286,44 @@
       nelisp-gpu-kernels)
 ;; Linears of int8x4 rows for the other representations of the activation:
 ;; Y[o] = BIAS[o] + BETA[o] * (row o of W) . x.  Split, as `pack-split-par',
-;; with W interleaved by `interleave-rows':
-(push (cons 'linear-int8-split
-            '(:buffers (HI LO GAMMA W BIAS BETA Y) :push (out words) :local-size 64
-              :body ((declare o :uint (gid-x))
+;; with W interleaved by `interleave-rows'.  Sixteen subgroups of a workgroup
+;; share 32 rows, each summing its own columns: with one thread per row a
+;; matrix with few rows left most of the device idle (3072 -> 1024: 0.078 ->
+;; 0.029 ms).  The partial sums are integers, so the result does not depend on
+;; the split.  Dispatch ceil(OUT/32) groups.
+(push (cons 'linear-int8-split-cols
+            '(:buffers (HI LO GAMMA W BIAS BETA Y) :push (out words) :local-size 512
+              :shared ((SH 512) (SL 512))
+              :body ((declare lid :uint (lid-x))
+                     (declare lane :uint (% lid 32))
+                     (declare part :uint (/ lid 32))
+                     (declare o :uint (+ (* (wgid-x) 32) lane))
+                     (declare len :uint (/ (+ words 15) 16))
+                     (declare g0 :uint (* part len))
+                     (declare g1 :uint (+ g0 len))
+                     (when (> g1 words) (set g1 words))
+                     (declare base :uint (+ (* (wgid-x) (* 32 words)) lane))
+                     (declare ah :int 0)
+                     (declare al :int 0)
                      (when (< o out)
-                       (declare base :uint (+ (* (/ o 32) (* 32 words)) (% o 32)))
-                       (declare ah :int 0)
-                       (declare al :int 0)
-                       (for (g 0 words)
+                       (for (g g0 g1)
                          (declare u :uint (bitcast-u (aref W (+ base (* g 32)))))
                          (set ah (+ ah (sdot (bitcast-u (aref HI g)) u)))
-                         (set al (+ al (sdot (bitcast-u (aref LO g)) u))))
-                       (store (aref Y o)
-                              (+ (aref BIAS o)
-                                 (* (* (aref BETA o) (aref GAMMA 0))
-                                    (+ (float ah) (/ (float al) 254.0)))))))))
+                         (set al (+ al (sdot (bitcast-u (aref LO g)) u)))))
+                     (store-shared SH lid (bitcast-f ah))
+                     (store-shared SL lid (bitcast-f al))
+                     (barrier)
+                     (when (< lid 32)
+                       (when (< o out)
+                         (declare th :int 0)
+                         (declare tl :int 0)
+                         (for (k 0 16)
+                           (set th (+ th (bitcast-i (bitcast-u (aref-shared SH (+ (* k 32) lane))))))
+                           (set tl (+ tl (bitcast-i (bitcast-u (aref-shared SL (+ (* k 32) lane)))))))
+                         (store (aref Y o)
+                                (+ (aref BIAS o)
+                                   (* (* (aref BETA o) (aref GAMMA 0))
+                                      (+ (float th) (/ (float tl) 254.0))))))))))
       nelisp-gpu-kernels)
 ;; One int8 scale per BLOCK columns: one thread per packed word, the same
 ;; rounding as `pack-act-rows'.
