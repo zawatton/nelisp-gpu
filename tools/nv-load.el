@@ -1,7 +1,6 @@
 ;;; nv-load.el --- load path of the NVIDIA driver tools -*- lexical-binding: t; -*-
 
 ;; NELISP_NL_FFI names the directory that holds nelisp-os-ioctl.el.
-;; NELISP_NV_OPEN_CARD=1 lets the driver open /dev/nvidiaN.
 
 ;;; Code:
 

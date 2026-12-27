@@ -1,23 +1,24 @@
 ;;; nv-driver-test.el --- tests of the NVIDIA driver on NeLisp -*- lexical-binding: t; -*-
 
 ;; Needs an NVIDIA card with the supported driver and nvidia-smi.  Every
-;; request is read only.  Run with `make nv-test'.  The tests that need a
-;; device are skipped unless NELISP_NV_OPEN_CARD=1 (NV_OPEN_CARD=1 for
-;; make).
+;; request is read only.  Run with `make nv-test'.  With
+;; NELISP_NV_OPEN_CARD=0 the tests that need a device are skipped.
 
 ;;; Code:
 
 (load (expand-file-name "../tools/nv-load.el"
                         (file-name-directory load-file-name))
       nil t)
+(add-to-list 'load-path (file-name-directory load-file-name))
+(require 'nelisp-gpu-driver)
 (require 'nelisp-gpu-nv)
+(require 'nv-test-lib)
 
 (setq nelisp-gpu-nv-open-card-device
-      (equal (getenv "NELISP_NV_OPEN_CARD") "1"))
-
-(defvar nv-test--passed 0)
-(defvar nv-test--failed 0)
-(defvar nv-test--skipped 0)
+      (not (equal (getenv "NELISP_NV_OPEN_CARD") "0")))
+;; Class numbers are read outside of a session too.
+(setq nelisp-gpu-nv-abi-current
+      (nelisp-gpu-nv-check-version (nelisp-gpu-nv-driver-version)))
 
 (defmacro nv-test-device (name &rest body)
   "Like `nv-test', for a test that needs a device."
@@ -164,9 +165,31 @@
                (= (nv-test--fd-count) before)))
       (fset 'nelisp-gpu-nv--device-instance real))))
 
-(princ (format "%d passed, %d failed, %d skipped\n"
-               nv-test--passed nv-test--failed nv-test--skipped))
-(unless (= nv-test--failed 0)
-  (kill-emacs 1))
+(defun nv-test--card-of (driver)
+  "Return the description of card 0 of DRIVER."
+  (nelisp-gpu-driver-query 0 driver))
+
+(nv-test "vulkan probe and query describe the card"
+  (let ((info (nv-test--card-of 'vulkan)))
+    (and (= (length (nelisp-gpu-driver-probe 'vulkan)) 1)
+         (eq (plist-get info :status) 'verified)
+         (eql (plist-get info :vendor-id) #x10de)
+         (eql (plist-get info :device-id) #x1c03))))
+
+(nv-test "nv probe lists the card and is not chosen to run work"
+  (and (= (length (nelisp-gpu-driver-probe 'nv)) 1)
+       (eq (nelisp-gpu-driver-select) 'vulkan)))
+
+(nv-test-device "nv query names the family of the real card"
+  (let ((info (nv-test--card-of 'nv)))
+    (and (eq (plist-get info :family) 'pascal)
+         (eql (plist-get info :compute) #xc1c0)
+         (null (plist-get info :missing))
+         (eq (plist-get info :status) 'query-only)
+         (equal (plist-get info :name)
+                (plist-get (nv-test--card-of 'vulkan) :name))
+         (= nelisp-gpu-nv-live-objects 0))))
+
+(nv-test-summary)
 
 ;;; nv-driver-test.el ends here

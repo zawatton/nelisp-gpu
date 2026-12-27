@@ -19,10 +19,10 @@ NN      ?= 512
 # that codec alone and 1.6x on a whole transformer block.  The rule is
 # per-file so `make' recompiles only what changed, because a .elc that is
 # older than its .el is still preferred by `load' and only warns.
-# The NVIDIA driver files run on NeLisp from source and need its ioctl
-# library, so Emacs does not compile them.
+# The driver interface and the NVIDIA driver files also run on NeLisp from
+# source, so they are not compiled.
 GPU_ELC := $(patsubst %.el,%.elc,\
-  $(filter-out lisp/nelisp-gpu-nv%.el,$(wildcard lisp/*.el)))
+  $(filter-out lisp/nelisp-gpu-nv% lisp/nelisp-gpu-driver%,$(wildcard lisp/*.el)))
 
 lisp/%.elc: lisp/%.el
 	$(EMACS) -Q --batch -L lisp \
@@ -74,7 +74,10 @@ host/vkrun: host/vkrun.c host/vkfeatures.h
 host/vkserver: host/vkserver.c host/vkfeatures.h
 	$(CC) -O2 host/vkserver.c -lvulkan -o $@
 
-server: host/vkserver
+server: host/vkserver host/vkquery
+
+host/vkquery: host/vkquery.c
+	$(CC) -O2 -Wall host/vkquery.c -lvulkan -o $@
 
 # Verify all DSL kernels on the GPU against the photon-tensor CPU oracle.
 verify: host/vkrun
@@ -117,28 +120,48 @@ host/vkserver-decode: host/vkserver.c host/vkfeatures.h
 	$(CC) -O2 host/vkserver.c -lvulkan -o $@
 
 # User-space NVIDIA driver, read-only queries.  NELISP is the NeLisp
-# binary; NL_FFI is the directory that holds nelisp-os-ioctl.el; OGKM is a
-# checkout of NVIDIA/open-gpu-kernel-modules at tag 550.163.01.
+# binary; NL_FFI is the directory that holds nelisp-os-ioctl.el.
+# NV_OPEN_CARD=0 keeps /dev/nvidiaN closed (no device, fewer tests);
+# NV_ALLOW_GENERATED=1 accepts an ABI file that never ran on hardware.
 NELISP ?= nelisp
 NL_FFI ?=
-OGKM   ?=
-# NV_OPEN_CARD=1 lets the driver open /dev/nvidiaN to allocate a device.
-NV_OPEN_CARD ?= 0
+NV_OPEN_CARD ?= 1
+NV_ALLOW_GENERATED ?= 0
 NV_RUN = ulimit -v 8388608; NELISP_NL_FFI='$(NL_FFI)' \
-  NELISP_NV_OPEN_CARD='$(NV_OPEN_CARD)'
+  NELISP_NV_OPEN_CARD='$(NV_OPEN_CARD)' \
+  NELISP_NV_ALLOW_GENERATED='$(NV_ALLOW_GENERATED)'
+# Headers of NVIDIA/open-gpu-kernel-modules at tag NV_TAG; fetched into
+# OGKM if it does not exist.
+NV_TAG ?= 550.163.01
+OGKM   ?= build/ogkm-$(NV_TAG)
+OGKM_URL = https://github.com/NVIDIA/open-gpu-kernel-modules.git
 
-.PHONY: nv-info nv-test nv-abi-check
+.PHONY: nv-report nv-test nv-abi nv-abi-check gpu-driver-test
 
-nv-info:
-	$(NV_RUN) $(NELISP) --load tools/nv-info.el
+nv-report:
+	@$(NV_RUN) $(NELISP) --load tools/nv-report.el
 
-nv-test:
+nv-test: host/vkserver host/vkquery
 	$(NV_RUN) $(NELISP) --load test/nv-driver-test.el
+	$(NV_RUN) $(NELISP) --load test/nv-fake-test.el
+
+# The interface in GNU Emacs, with one tiny Vulkan batch.
+gpu-driver-test: host/vkserver host/vkquery
+	$(EMACS) -Q --batch -L lisp -l test/gpu-driver-emacs-test.el
+
+define NV_ABI_RUN
+@case '$(NV_TAG)' in *[!0-9.]*|'') echo 'NV_TAG must be a version number'; exit 1;; esac
+test -d '$(OGKM)' || git clone -q --depth 1 --branch '$(NV_TAG)' $(OGKM_URL) '$(OGKM)'
+d=$$(mktemp -d) || exit 1; trap 'rm -rf "$$d"' EXIT; \
+$(CC) -Wall -I '$(OGKM)/src/common/sdk/nvidia/inc' -I '$(OGKM)/src/common/inc' \
+  -I '$(OGKM)/src/nvidia/arch/nvalloc/unix/include' \
+  -o "$$d/abi" tools/nv-abi-check.c && \
+$(NV_RUN) NV_ABI_BIN="$$d/abi" NV_TAG='$(NV_TAG)' NV_ABI_MODE=$(1) \
+  $(NELISP) --load tools/nv-abi.el
+endef
+
+nv-abi:
+	$(call NV_ABI_RUN,generate)
 
 nv-abi-check:
-	@test -n '$(OGKM)' || { echo 'set OGKM to the 550.163.01 headers'; exit 1; }
-	d=$$(mktemp -d) || exit 1; trap 'rm -rf "$$d"' EXIT; \
-	$(CC) -Wall -I '$(OGKM)/src/common/sdk/nvidia/inc' -I '$(OGKM)/src/common/inc' \
-	  -I '$(OGKM)/src/nvidia/arch/nvalloc/unix/include' \
-	  -o "$$d/abi" tools/nv-abi-check.c && \
-	$(NV_RUN) NV_ABI_BIN="$$d/abi" $(NELISP) --load tools/nv-abi-check.el
+	$(call NV_ABI_RUN,check)

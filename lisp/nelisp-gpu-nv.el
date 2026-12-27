@@ -11,12 +11,15 @@
 ;;
 ;; The kernel module allocates a device only for a process that holds the
 ;; card's node, /dev/nvidiaN, open (nv_is_gpu_accessible in
-;; kernel-open/nvidia/nv.c); otherwise the RM status is #x1b.  Opening that
-;; node is off by default, see `nelisp-gpu-nv-open-card-device'.
+;; kernel-open/nvidia/nv.c); otherwise the RM status is #x1b.
+;;
+;; All access to the kernel goes through `nelisp-gpu-nv-kernel', so tests
+;; can put a fake in its place.
 ;;
 ;; NeLisp on Linux x86-64 only.  `nelisp-os-ioctl' (NeLisp's nl-ffi
-;; package) must be on `load-path'.  The numbers in `nelisp-gpu-nv-abi'
-;; are valid for one driver version; any other version is refused.
+;; package) must be on `load-path'.  The numbers come from the data file
+;; of the driver version the kernel module reports (see
+;; `nelisp-gpu-nv-abi'); a version without one is refused.
 ;;
 ;; A buffer smaller than the size encoded in an ioctl request lets the
 ;; kernel write past it, so every request number is computed from the size
@@ -34,15 +37,31 @@
   'nelisp-gpu-nv-error)
 (define-error 'nelisp-gpu-nv-unsupported-version
   "Unsupported NVIDIA driver version" 'nelisp-gpu-nv-error)
+(define-error 'nelisp-gpu-nv-unverified-version
+  "NVIDIA ABI is generated and not verified" 'nelisp-gpu-nv-unsupported-version)
 (define-error 'nelisp-gpu-nv-rm-error "NVIDIA RM status is not 0"
   'nelisp-gpu-nv-error)
 
 (defconst nelisp-gpu-nv-control-device "/dev/nvidiactl")
 
-(defvar nelisp-gpu-nv-open-card-device nil
+(defvar nelisp-gpu-nv-open-card-device t
   "Non-nil means hold /dev/nvidiaN open around the device allocation.
 N is the minor number from the card list.  Without it the driver refuses
 the device, so name, classes and memory sizes cannot be read.")
+
+(defvar nelisp-gpu-nv-allow-generated-abi nil
+  "Non-nil means accept an ABI file whose status is `generated'.
+Such a file was made from the headers but never run on real hardware.")
+
+(defvar nelisp-gpu-nv-kernel
+  (list :open #'nelisp-gpu-nv--sys-open
+        :close #'nelisp-gpu-nv--sys-close
+        :ioctl #'nelisp-gpu-nv--sys-ioctl)
+  "Plist of the functions that reach the kernel.
+:open takes a path and returns a descriptor, :close takes a descriptor,
+:ioctl takes a descriptor, a request number, the argument buffer and the
+buffer the argument points to (or nil) and returns the ioctl result or
+the negated errno.")
 
 ;; Handles are chosen by the client and are local to it.
 (defconst nelisp-gpu-nv--device-handle #xcf000080)
@@ -92,7 +111,7 @@ SPEC is (VAR TYPE)."
 
 ;;; System calls
 
-(defun nelisp-gpu-nv--open (path)
+(defun nelisp-gpu-nv--sys-open (path)
   "Open PATH read/write and close-on-exec and return the descriptor."
   (nelisp-os-with-buffer (name (1+ (length path)))
     (nelisp-os-buffer-copy-in name 0 path)
@@ -103,9 +122,21 @@ SPEC is (VAR TYPE)."
         (signal 'nelisp-gpu-nv-os-error (list 'open path (- fd))))
       fd)))
 
-(defun nelisp-gpu-nv--close (fd)
+(defun nelisp-gpu-nv--sys-close (fd)
   "Close the descriptor FD."
   (syscall-direct 3 fd 0 0 0 0 0))
+
+(defun nelisp-gpu-nv--sys-ioctl (fd request buffer _referenced)
+  "Call ioctl(2) on FD with REQUEST and BUFFER."
+  (nelisp-os-ioctl fd request buffer))
+
+(defun nelisp-gpu-nv--open (path)
+  "Open PATH through `nelisp-gpu-nv-kernel'."
+  (funcall (plist-get nelisp-gpu-nv-kernel :open) path))
+
+(defun nelisp-gpu-nv--close (fd)
+  "Close FD through `nelisp-gpu-nv-kernel'."
+  (funcall (plist-get nelisp-gpu-nv-kernel :close) fd))
 
 (defun nelisp-gpu-nv--request (nr size)
   "Return the _IOWR request number for NR with a SIZE byte argument."
@@ -115,13 +146,15 @@ SPEC is (VAR TYPE)."
           (ash (nelisp-gpu-nv-abi-const 'NV_IOCTL_MAGIC) 8)
           nr))
 
-(defun nelisp-gpu-nv--ioctl (fd escape buffer)
-  "Call the NVIDIA ESCAPE (a C name) on FD with BUFFER."
-  (let ((result (nelisp-os-ioctl
+(defun nelisp-gpu-nv--ioctl (fd escape buffer &optional referenced)
+  "Call the NVIDIA ESCAPE (a C name) on FD with BUFFER.
+REFERENCED is the buffer BUFFER points to, if any."
+  (let ((result (funcall
+                 (plist-get nelisp-gpu-nv-kernel :ioctl)
                  fd
                  (nelisp-gpu-nv--request (nelisp-gpu-nv-abi-const escape)
                                          (nelisp-os-buffer-size buffer))
-                 buffer)))
+                 buffer referenced)))
     (when (< result 0)
       (signal 'nelisp-gpu-nv-os-error (list escape (- result))))
     result))
@@ -129,11 +162,17 @@ SPEC is (VAR TYPE)."
 ;;; Version and cards
 
 (defun nelisp-gpu-nv-check-version (version)
-  "Return VERSION, or signal if it is not the one the ABI was taken from."
-  (unless (equal version nelisp-gpu-nv-abi-version)
-    (signal 'nelisp-gpu-nv-unsupported-version
-            (list version 'supported nelisp-gpu-nv-abi-version)))
-  version)
+  "Return the ABI of VERSION, or signal if it cannot be used."
+  (let ((abi (nelisp-gpu-nv-abi-load version)))
+    (unless abi
+      (signal 'nelisp-gpu-nv-unsupported-version
+              (list version "no file in lisp/nv-abi; make nv-abi NV_TAG=...")))
+    (unless (or (eq (nelisp-gpu-nv-abi-status abi) 'verified)
+                nelisp-gpu-nv-allow-generated-abi)
+      (signal 'nelisp-gpu-nv-unverified-version
+              (list version "status is generated, never run on hardware;"
+                    "set nelisp-gpu-nv-allow-generated-abi to use it")))
+    abi))
 
 (defun nelisp-gpu-nv--read-version (fd)
   "Return the driver version string reported on FD."
@@ -142,6 +181,14 @@ SPEC is (VAR TYPE)."
                         (nelisp-gpu-nv-abi-const 'NV_RM_API_VERSION_CMD_QUERY))
     (nelisp-gpu-nv--ioctl fd 'NV_ESC_CHECK_VERSION_STR b)
     (nelisp-gpu-nv--string b 'nv_ioctl_rm_api_version_t 'versionString)))
+
+(defun nelisp-gpu-nv-driver-version ()
+  "Return the version of the loaded kernel module, supported or not."
+  (let ((nelisp-gpu-nv-abi-current nelisp-gpu-nv-abi-bootstrap)
+        (fd (nelisp-gpu-nv--open nelisp-gpu-nv-control-device)))
+    (unwind-protect
+        (nelisp-gpu-nv--read-version fd)
+      (nelisp-gpu-nv--close fd))))
 
 (defun nelisp-gpu-nv--cards (fd)
   "Return the cards listed on FD, each a plist."
@@ -193,7 +240,7 @@ the buffer of allocation parameters, or nil."
        params)
       (nelisp-gpu-nv--set b 'NVOS21_PARAMETERS 'paramsSize
                           (nelisp-os-buffer-size params)))
-    (nelisp-gpu-nv--ioctl fd 'NV_ESC_RM_ALLOC b)
+    (nelisp-gpu-nv--ioctl fd 'NV_ESC_RM_ALLOC b params)
     (nelisp-gpu-nv--check-status b 'NVOS21_PARAMETERS (list 'alloc class))
     (setq nelisp-gpu-nv-live-objects (1+ nelisp-gpu-nv-live-objects))
     (nelisp-gpu-nv--get b 'NVOS21_PARAMETERS 'hObjectNew)))
@@ -223,7 +270,7 @@ the driver reads and writes."
      b (car (nelisp-gpu-nv-abi-field 'NVOS54_PARAMETERS 'params)) params)
     (nelisp-gpu-nv--set b 'NVOS54_PARAMETERS 'paramsSize
                         (nelisp-os-buffer-size params))
-    (nelisp-gpu-nv--ioctl fd 'NV_ESC_RM_CONTROL b)
+    (nelisp-gpu-nv--ioctl fd 'NV_ESC_RM_CONTROL b params)
     (nelisp-gpu-nv--check-status b 'NVOS54_PARAMETERS
                                  (list 'control command))))
 
@@ -265,23 +312,27 @@ INSTANCE is the device instance."
 
 (defun nelisp-gpu-nv-call-with-client-session (function &optional index)
   "Open the control device, call FUNCTION with a session and close.
-The session is a plist with :fd, :version, :cards, :card and :client.
-INDEX selects the card, 0 by default.  The client is freed and the
-descriptor closed on every exit."
-  (let ((fd (nelisp-gpu-nv--open nelisp-gpu-nv-control-device)))
+The session is a plist with :fd, :version, :abi-status, :cards, :card and
+:client.  INDEX selects the card, 0 by default.  The client is freed and
+the descriptor closed on every exit.  The ABI of the reported version is
+in effect while FUNCTION runs."
+  (let ((nelisp-gpu-nv-abi-current nelisp-gpu-nv-abi-bootstrap)
+        (fd (nelisp-gpu-nv--open nelisp-gpu-nv-control-device)))
     (unwind-protect
-        (let* ((version (nelisp-gpu-nv-check-version
-                         (nelisp-gpu-nv--read-version fd)))
-               (cards (nelisp-gpu-nv--cards fd))
-               (card (nth (or index 0) cards)))
-          (unless card
-            (signal 'nelisp-gpu-nv-error (list 'no-card (or index 0))))
-          (nelisp-gpu-nv--call-with-client
-           fd
-           (lambda (client)
-             (funcall function
-                      (list :fd fd :version version :cards cards
-                            :card card :client client)))))
+        (let* ((version (nelisp-gpu-nv--read-version fd))
+               (abi (nelisp-gpu-nv-check-version version)))
+          (setq nelisp-gpu-nv-abi-current abi)
+          (let* ((cards (nelisp-gpu-nv--cards fd))
+                 (card (nth (or index 0) cards)))
+            (unless card
+              (signal 'nelisp-gpu-nv-error (list 'no-card (or index 0))))
+            (nelisp-gpu-nv--call-with-client
+             fd
+             (lambda (client)
+               (funcall function
+                        (list :fd fd :version version
+                              :abi-status (nelisp-gpu-nv-abi-status abi)
+                              :cards cards :card card :client client))))))
       (nelisp-gpu-nv--close fd))))
 
 (defun nelisp-gpu-nv--call-with-card-device (card function)
@@ -392,6 +443,7 @@ every exit."
      (let ((arch (nelisp-gpu-nv-arch session))
            (memory (nelisp-gpu-nv-memory session)))
        (list :version (plist-get session :version)
+             :abi-status (plist-get session :abi-status)
              :card (plist-get session :card)
              :card-count (length (plist-get session :cards))
              :name (nelisp-gpu-nv-name session)
@@ -407,37 +459,6 @@ every exit."
   (format "%08X:%02X:%02X.%X"
           (plist-get card :domain) (plist-get card :bus)
           (plist-get card :slot) (plist-get card :function)))
-
-(defun nelisp-gpu-nv-print-info (&optional index)
-  "Print the description of card INDEX, 0 by default.
-What needs a device is left out unless `nelisp-gpu-nv-open-card-device'."
-  (nelisp-gpu-nv-call-with-client-session
-   (lambda (session)
-     (let ((card (plist-get session :card)))
-       (princ (format "driver version  %s\n" (plist-get session :version)))
-       (princ (format "cards           %d\n"
-                      (length (plist-get session :cards))))
-       (princ (format "pci             %s vendor %04x device %04x\n"
-                      (nelisp-gpu-nv-bus-id card)
-                      (plist-get card :vendor-id)
-                      (plist-get card :device-id)))))
-   index)
-  (if (not nelisp-gpu-nv-open-card-device)
-      (princ "name, classes and memory: not read (card node not opened)\n")
-    (let ((info (nelisp-gpu-nv-query index)))
-      (princ (format "name            %s\n" (plist-get info :name)))
-      (princ (format "architecture    #x%x implementation %d\n"
-                     (plist-get info :architecture)
-                     (plist-get info :implementation)))
-      (princ (format "video memory    %d MiB\n"
-                     (/ (plist-get info :vram-bytes) 1048576)))
-      (princ (format "BAR1            %d MiB\n"
-                     (/ (plist-get info :bar1-bytes) 1048576)))
-      (princ (format "classes (%d)     %s\n"
-                     (length (plist-get info :classes))
-                     (mapconcat (lambda (c) (format "%04x" c))
-                                (plist-get info :classes) " ")))))
-  nil)
 
 (provide 'nelisp-gpu-nv)
 

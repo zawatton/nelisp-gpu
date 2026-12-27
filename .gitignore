@@ -9,3 +9,5 @@ kernels/spirv-val/
 *.elc
 *.eln
 *~
+/build/
+/host/vkquery
