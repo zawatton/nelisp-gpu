@@ -557,6 +557,70 @@
                        ,@(nreverse out))))
         nelisp-gpu-kernels))
 
+;; The softmax of the scores without a thread that walks a whole row: the
+;; maximum of each 32 keys, then the exponentials and their sum per 32 keys,
+;; then the division.  One row per thread took 5 of a token's 27 ms at position
+;; 1000.  A row of S, P is (row*HEADS + head) * MAXSEQ; M and Z hold NB =
+;; ceil(MAXSEQ/32) values a row.  dispatch HEADS * NB
+;; threads, ROWS being 1.
+(push (cons 'gqa-block-max
+            '(:buffers (S POS M) :push (rows heads maxseq) :local-size 64
+              :body ((declare idx :uint (gid-x))
+                     (declare nb :uint (/ (+ maxseq 31) 32))
+                     (when (< idx (* (* rows heads) nb))
+                       (declare i :uint (/ idx nb))
+                       (declare len :uint (+ (+ (uint (aref POS 0)) (/ i heads)) 1))
+                       (when (> len maxseq) (set len maxseq))
+                       (declare lo :uint (* (% idx nb) 32))
+                       (declare hi :uint (+ lo 32))
+                       (when (> hi len) (set hi len))
+                       (declare mx :float -1.0e30)
+                       (for (j lo hi)
+                         (declare v :float (aref S (+ (* i maxseq) j)))
+                         (when (> v mx) (set mx v)))
+                       (store (aref M idx) mx)))))
+      nelisp-gpu-kernels)
+(push (cons 'gqa-block-exp
+            '(:buffers (S M POS P Z) :push (rows heads maxseq) :local-size 64
+              :body ((declare idx :uint (gid-x))
+                     (declare nb :uint (/ (+ maxseq 31) 32))
+                     (when (< idx (* (* rows heads) nb))
+                       (declare i :uint (/ idx nb))
+                       (declare len :uint (+ (+ (uint (aref POS 0)) (/ i heads)) 1))
+                       (when (> len maxseq) (set len maxseq))
+                       (declare lo :uint (* (% idx nb) 32))
+                       (declare hi :uint (+ lo 32))
+                       (when (> hi len) (set hi len))
+                       (declare mx :float -1.0e30)
+                       (for (b 0 (/ (+ len 31) 32))
+                         (declare v :float (aref M (+ (* i nb) b)))
+                         (when (> v mx) (set mx v)))
+                       (declare z :float 0.0)
+                       (for (j lo hi)
+                         (declare e :float (exp (- (aref S (+ (* i maxseq) j)) mx)))
+                         (store (aref P (+ (* i maxseq) j)) e)
+                         (set z (+ z e)))
+                       (store (aref Z idx) z)))))
+      nelisp-gpu-kernels)
+(push (cons 'gqa-block-norm
+            '(:buffers (Z POS P) :push (rows heads maxseq) :local-size 64
+              :body ((declare idx :uint (gid-x))
+                     (declare nb :uint (/ (+ maxseq 31) 32))
+                     (when (< idx (* (* rows heads) nb))
+                       (declare i :uint (/ idx nb))
+                       (declare len :uint (+ (+ (uint (aref POS 0)) (/ i heads)) 1))
+                       (when (> len maxseq) (set len maxseq))
+                       (declare lo :uint (* (% idx nb) 32))
+                       (declare hi :uint (+ lo 32))
+                       (when (> hi len) (set hi len))
+                       (when (< lo hi)
+                         (declare z :float 0.0)
+                         (for (b 0 (/ (+ len 31) 32))
+                           (set z (+ z (aref Z (+ (* i nb) b)))))
+                         (for (j lo hi)
+                           (store (aref P (+ (* i maxseq) j))
+                                  (/ (aref P (+ (* i maxseq) j)) z))))))))
+      nelisp-gpu-kernels)
 ;; `pack-split-par' for ROWS rows of 4*NG columns, each with its own scale;
 ;; M holds NCHUNK maxima per row from `amax-chunks'.
 (push (cons 'pack-split-rows
