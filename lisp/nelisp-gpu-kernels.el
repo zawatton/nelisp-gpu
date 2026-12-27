@@ -108,14 +108,29 @@
   "Alist of NAME -> kernel spec plist.")
 
 ;; --- cached decode of an int8 model, one token per submit -------------------
-;; Embedding row TOK[0] of an int8x4 table: W is rows x WORDS packed lanes,
-;; S the per-row scale.
+;; int8x4 rows interleaved by 32: word G of row O is at
+;; (O/32)*32*WORDS + G*32 + O%32.  A subgroup, one row per thread, then reads
+;; 32 adjacent words at a time; row by row, each of its loads used 4 bytes of a
+;; 32-byte sector, and the head ran 3.7 times slower (4.1 against 1.1 ms).
+(push (cons 'interleave-rows
+            '(:buffers (W P) :push (rows words) :local-size 64
+              :body ((declare o :uint (gid-x))
+                     (when (< o rows)
+                       (declare to :uint (+ (* (/ o 32) (* 32 words)) (% o 32)))
+                       (for (g 0 words)
+                         (store (aref P (+ to (* g 32)))
+                                (aref W (+ (* o words) g))))))))
+      nelisp-gpu-kernels)
+;; Embedding row TOK[0] of an int8x4 table: W is rows x WORDS packed lanes
+;; interleaved by BLOCK rows (1 is row-major), S the per-row scale.
 (push (cons 'embed-row-int8
-            '(:buffers (TOK W S C) :push (dim words) :local-size 64
+            '(:buffers (TOK W S C) :push (dim words block) :local-size 64
               :body ((declare idx :uint (gid-x))
                      (when (< idx dim)
                        (declare tk :uint (uint (aref TOK 0)))
-                       (declare u :uint (bitcast-u (aref W (+ (* tk words) (/ idx 4)))))
+                       (declare at :uint (+ (* (/ tk block) (* block words))
+                                            (+ (* (/ idx 4) block) (% tk block))))
+                       (declare u :uint (bitcast-u (aref W at)))
                        (declare v :int (bitcast-i (<< u (- 24 (* (% idx 4) 8)))))
                        (store (aref C idx) (* (float (>>s v 24)) (aref S tk)))))))
       nelisp-gpu-kernels)
@@ -270,16 +285,17 @@
                        (store (aref LO w) (bitcast-f lw))))))
       nelisp-gpu-kernels)
 ;; Linears of int8x4 rows for the other representations of the activation:
-;; Y[o] = BIAS[o] + BETA[o] * (row o of W) . x.  Split, as `pack-split-par':
+;; Y[o] = BIAS[o] + BETA[o] * (row o of W) . x.  Split, as `pack-split-par',
+;; with W interleaved by `interleave-rows':
 (push (cons 'linear-int8-split
             '(:buffers (HI LO GAMMA W BIAS BETA Y) :push (out words) :local-size 64
               :body ((declare o :uint (gid-x))
                      (when (< o out)
-                       (declare base :uint (* o words))
+                       (declare base :uint (+ (* (/ o 32) (* 32 words)) (% o 32)))
                        (declare ah :int 0)
                        (declare al :int 0)
                        (for (g 0 words)
-                         (declare u :uint (bitcast-u (aref W (+ base g))))
+                         (declare u :uint (bitcast-u (aref W (+ base (* g 32)))))
                          (set ah (+ ah (sdot (bitcast-u (aref HI g)) u)))
                          (set al (+ al (sdot (bitcast-u (aref LO g)) u))))
                        (store (aref Y o)
