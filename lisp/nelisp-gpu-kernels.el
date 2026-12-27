@@ -152,6 +152,24 @@
                        (store (aref Y (+ b0 m)) (- (* a0 c) (* a1 s)))
                        (store (aref Y (+ b0 (+ m half))) (+ (* a1 c) (* a0 s)))))))
       nelisp-gpu-kernels)
+(push (cons 'rope-half-append
+            '(:buffers (X POS Y) :push (nheads hd rbase cols) :local-size 64
+              :body ((declare idx :uint (gid-x))
+                     (declare half :uint (/ hd 2))
+                     ;; Y is a cache: write the row of this position.
+                     (declare at :uint (* (uint (aref POS 0)) cols))
+                     (when (< idx (* nheads half))
+                       (declare m :uint (% idx half))
+                       (declare b0 :uint (* (/ idx half) hd))
+                       (declare ex :float (/ (* 2.0 (float m)) (float hd)))
+                       (declare theta :float (/ (aref POS 0) (pow (bitcast-f rbase) ex)))
+                       (declare c :float (cos theta))
+                       (declare s :float (sin theta))
+                       (declare a0 :float (aref X (+ b0 m)))
+                       (declare a1 :float (aref X (+ b0 (+ m half))))
+                       (store (aref Y (+ at (+ b0 m))) (- (* a0 c) (* a1 s)))
+                       (store (aref Y (+ at (+ b0 (+ m half)))) (+ (* a1 c) (* a0 s)))))))
+      nelisp-gpu-kernels)
 
 ;; Single-query GQA over a KV cache (MAXSEQ x KVHEADS*HD), head-dim independent
 ;; of the model width.  Scores: one thread per (head, key).
