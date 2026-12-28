@@ -57,55 +57,29 @@
   "Return non-nil when the persistent GPU server is running."
   (and nelisp-gpu--server-proc (process-live-p nelisp-gpu--server-proc)))
 
+(defvar nelisp-gpu-server-kernels-written 0
+  "Count of kernels compiled to SPIR-V files for the server, in this process.")
+
+(defun nelisp-gpu--write-server-kernel (name dir)
+  "Write the SPIR-V of kernel NAME into DIR unless it is there."
+  (let ((file (expand-file-name (format "%s.spv" name) dir)))
+    (unless (file-exists-p file)
+      (nelisp-gpu-write-kernel (if (stringp name) (intern name) name) file)
+      (setq nelisp-gpu-server-kernels-written
+            (1+ nelisp-gpu-server-kernels-written)))))
+
+(defun nelisp-gpu-server-ensure-kernel (name)
+  "Compile kernel NAME for the running server now rather than at first use."
+  (nelisp-gpu--write-server-kernel name nelisp-gpu--server-kdir))
+
 (defun nelisp-gpu-server-start (&optional kernels)
-  "Compile KERNELS to a temp dir and start the persistent GPU server."
+  "Start the persistent GPU server over a temp dir of SPIR-V kernels.
+KERNELS are compiled now; any other kernel is compiled when a request first
+names it (compiling all of them took about 20 seconds)."
   (nelisp-gpu-server-stop)
   (let ((dir (make-temp-file "nlgpu-k" t)))
-    (dolist (k (or kernels '(matmul linear softmax gelu layernorm vadd
-                             transpose scale causal-mask slice-cols set-cols
-                             sub-scale colsum gelu-bwd sgd
-                             rmsnorm-istd rmsnorm-fwd rmsnorm-dx rmsnorm-dgamma
-                             rope-apply silu silu-bwd mul softmax-bwd ce-grad
-                             topk-mask scale-rows rowdot
-                             embed-gather embed-bwd ce-grad-idx adam
-                             attn-scores attn-context attn-sc-dq attn-sc-dk
-                             attn-ctx-dp attn-ctx-dv
-                             matmul-at silu-mul silu-mul-bwd
-                             sumsq-acc clip-scale
-                             decode-rope cache-append decode-attn
-                             decode-rope-b cache-append-b decode-attn-b
-                             cache-append-ring decode-attn-stream
-                             decode-rope-b-v cache-append-paged-v decode-attn-paged-v
-                             block-copy tree-attn qkv-append attn-stream-entries
-                             absmean-acc quant-w quant-act bitlinear-packed bitlinear-packed-v
-                             dp4a-dot bitlinear-dp4a bitlinear-dp4a-1f
-                             bitlinear-dp4a-rows dp4a-rows-t
-                             ternary-rows ternary-rows-t gdn-step
-                             attn-causal-gqa pack-act-rows
-                             rmsnorm-heads rope-half add2
-                             gather-spike scatter-spike
-                             cache-append-paged decode-attn-paged
-                             embed-row-int8 rope-half-pos decode-gqa-scores
-                             decode-gqa-softmax decode-gqa-context
-                             amax-chunks pack-act-par pack-split-par
-                             linear-int8-split-cols pack-split-one norm-pack-split
-                             add-norm-pack-split silu-pack-split
-                             pack-split-each norm-pack-split-each
-                             add-norm-pack-split-each silu-pack-split-each
-                             decode-advance decode-gqa-attend rope-half-append norm-rope-rows
-                             norm-rows interleave-rows norm-sums norm-apply
-                             embed-rows-int8 rope-half-rows cache-append-rows
-                             gqa-rows-scores gqa-rows-context
-                             pack-split-rows linear-int8-split-rows linear-int8-split-tile pick-row
-                             split-to-block linear-int8-block-tile
-                             gqa-tile-scores gqa-group-softmax
-                             gqa-tile-context
-                             gqa-rows-softmax gqa-block-max gqa-block-exp
-                             gqa-block-norm
-                             pack-act-block
-                             linear-int8-block linear-int8-f32 logit-at logit-at-par
-                             argmax-chunks argmax-final)))
-      (nelisp-gpu-write-kernel k (expand-file-name (format "%s.spv" k) dir)))
+    (dolist (k kernels)
+      (nelisp-gpu--write-server-kernel k dir))
     (setq nelisp-gpu--server-kdir dir
           nelisp-gpu--server-out ""
           nelisp-gpu--resident (make-hash-table :test 'eq))
@@ -267,6 +241,7 @@ Each desc (binding order) is one of:
 Returns the vectors for the out/inout descs, in binding order."
   (let* ((nm (if (symbolp name) (symbol-name name) name))
          (parts nil) (inline nil) (outsizes nil))
+    (nelisp-gpu-server-ensure-kernel nm)
     (push (nelisp-gpu--u32-bytes nelisp-gpu--op-run) parts)
     (push (nelisp-gpu--u32-bytes (length nm)) parts)
     (push (string-to-unibyte nm) parts)
@@ -339,6 +314,7 @@ Return (BODY-STRING . OUTSIZES) where OUTSIZES is in slot order."
     (dolist (d disps)
       (let* ((nm0 (nth 0 d)) (nm (if (symbolp nm0) (symbol-name nm0) nm0))
              (slotidx (nth 1 d)) (pushv (nth 2 d)) (grp (nth 3 d)))
+        (nelisp-gpu-server-ensure-kernel nm)
         (push (nelisp-gpu--u32-bytes (length nm)) parts)
         (push (string-to-unibyte nm) parts)
         (push (nelisp-gpu--u32-bytes (length slotidx)) parts)
