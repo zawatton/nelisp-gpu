@@ -1,5 +1,7 @@
 ;;; nv-driver-test.el --- tests of the NVIDIA driver on NeLisp -*- lexical-binding: t; -*-
 
+;; SPDX-License-Identifier: GPL-3.0-or-later
+
 ;; Needs an NVIDIA card with the supported driver and nvidia-smi.  Every
 ;; request is read only.  Run with `make nv-test'.  With
 ;; NELISP_NV_OPEN_CARD=0 the tests that need a device are skipped.

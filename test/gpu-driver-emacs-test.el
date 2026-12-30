@@ -1,5 +1,7 @@
 ;;; gpu-driver-emacs-test.el --- the driver interface in GNU Emacs -*- lexical-binding: t; -*-
 
+;; SPDX-License-Identifier: GPL-3.0-or-later
+
 ;; One tiny batch on the Vulkan device, compared with the CPU.  Run with
 ;; `make gpu-driver-test'.
 

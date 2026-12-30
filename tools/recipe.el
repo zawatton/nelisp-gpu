@@ -1,5 +1,7 @@
 ;;; recipe.el --- nelix recipe from manifest.el  -*- lexical-binding: t; -*-
 
+;; SPDX-License-Identifier: GPL-3.0-or-later
+
 (defun nl-recipe--manifest ()
   (with-temp-buffer
     (insert-file-contents (getenv "NL_MANIFEST"))

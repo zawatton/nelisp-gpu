@@ -1,5 +1,7 @@
 ;;; nv-fake-kernel.el --- answers the query requests from data -*- lexical-binding: t; -*-
 
+;; SPDX-License-Identifier: GPL-3.0-or-later
+
 ;; Stands in for `nelisp-gpu-nv-kernel'.  A machine is a plist
 ;; (:version STRING :cards (CARD...)), a card a plist with :device-id :arch
 ;; :implementation :name :vram :bar1 :classes.  It enforces what the real

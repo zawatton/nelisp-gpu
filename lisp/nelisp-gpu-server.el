@@ -1,5 +1,7 @@
 ;;; nelisp-gpu-server.el --- persistent GPU server client  -*- lexical-binding: t; -*-
 
+;; SPDX-License-Identifier: GPL-3.0-or-later
+
 ;; Talks to host/vkserver, a long-lived Vulkan process that keeps the
 ;; device + per-kernel pipelines alive, so dispatches avoid per-op
 ;; subprocess spawn, Vulkan re-init and temp-file IO.  Binary

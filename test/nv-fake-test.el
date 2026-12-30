@@ -1,5 +1,7 @@
 ;;; nv-fake-test.el --- the query code against invented machines -*- lexical-binding: t; -*-
 
+;; SPDX-License-Identifier: GPL-3.0-or-later
+
 ;; No GPU is touched.  Run with `make nv-test'.
 
 ;;; Code:

@@ -1,4 +1,7 @@
 ;;; verify.el --- verify GPU kernels against the photon-tensor CPU oracle  -*- lexical-binding: t; -*-
+
+;; SPDX-License-Identifier: GPL-3.0-or-later
+
 ;; Run from the project root:
 ;;   emacs -Q --batch -L lisp -l test/verify.el
 ;; Requires ../nelisp-photon/lisp/photon-tensor.el as the reference oracle

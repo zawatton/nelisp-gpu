@@ -1,5 +1,7 @@
 ;;; nelisp-gpu-run.el --- dispatch GPU kernels from elisp via vkrun  -*- lexical-binding: t; -*-
 
+;; SPDX-License-Identifier: GPL-3.0-or-later
+
 ;; Drives the generic Vulkan host (host/vkrun) from elisp: writes input
 ;; float buffers, runs a compiled kernel on the GPU, and reads the output
 ;; buffers back as float vectors.  Verification compares these against the

@@ -1,5 +1,7 @@
 ;;; nv-test-lib.el --- checks shared by the driver tests -*- lexical-binding: t; -*-
 
+;; SPDX-License-Identifier: GPL-3.0-or-later
+
 ;;; Code:
 
 (defvar nv-test--passed 0)

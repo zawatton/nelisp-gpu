@@ -1,4 +1,7 @@
 ;;; spirv-val.el --- validate every generated kernel  -*- lexical-binding: t; -*-
+
+;; SPDX-License-Identifier: GPL-3.0-or-later
+
 ;; Run through "make spirv-val".  SPIRV_VAL names the validator and SPIRV_OUT
 ;; the directory the kernels are written to.
 (require 'nelisp-gpu-kernels)

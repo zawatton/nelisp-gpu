@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* vkmatmul.c -- Vulkan compute reference host for matmul (C = A*B).
  *
  * Reference runtime to verify + time the DSL-compiled matmul SPIR-V

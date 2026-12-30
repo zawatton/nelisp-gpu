@@ -1,5 +1,7 @@
 ;;; nv-load.el --- load path of the NVIDIA driver tools -*- lexical-binding: t; -*-
 
+;; SPDX-License-Identifier: GPL-3.0-or-later
+
 ;; NELISP_NL_FFI names the directory that holds nelisp-os-ioctl.el.
 
 ;;; Code:

@@ -1,5 +1,7 @@
 ;;; nelisp-gpu-kernels.el --- standard GPU kernels written in the elisp DSL  -*- lexical-binding: t; -*-
 
+;; SPDX-License-Identifier: GPL-3.0-or-later
+
 ;; A small registry of compute kernels expressed in the nelisp-gpu
 ;; s-expression DSL (see nelisp-gpu-compile.el).  Each is compiled to
 ;; SPIR-V and runs on the GPU via the reference hosts.

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* vkcompute.c -- minimal Vulkan compute runner (REFERENCE host).
  *
  * Part of nelisp-gpu.  This C host is the *reference* runtime used to

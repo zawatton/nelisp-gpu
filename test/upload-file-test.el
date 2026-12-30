@@ -1,5 +1,7 @@
 ;;; upload-file-test.el --- the server reads weights from disk  -*- lexical-binding: t -*-
 
+;; SPDX-License-Identifier: GPL-3.0-or-later
+
 ;; `nelisp-gpu-server-upload-file' exists because the pipe, not the GPU, bounds
 ;; how fast a model reaches the device.  These checks pin the thing that would
 ;; make it useless: that the region it uploads is exactly the region asked for.

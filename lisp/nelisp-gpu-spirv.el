@@ -1,5 +1,7 @@
 ;;; nelisp-gpu-spirv.el --- Emit SPIR-V compute modules from elisp  -*- lexical-binding: t; -*-
 
+;; SPDX-License-Identifier: GPL-3.0-or-later
+
 ;; The kernel compiler's lowest layer: assemble a SPIR-V binary module
 ;; word-by-word from elisp and write it to disk.  Proves "GPU kernels
 ;; are written in elisp": the .spv produced here runs as native GPU code

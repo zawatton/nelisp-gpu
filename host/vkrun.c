@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* vkrun.c -- generic Vulkan compute dispatcher.
  *
  * Kernel-agnostic reference host: given a SPIR-V module, a set of float

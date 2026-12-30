@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* vksoftmax.c -- Vulkan compute reference host for row-wise softmax.
  *
  * Verifies the DSL-compiled softmax kernel: A and C are M x N row-major

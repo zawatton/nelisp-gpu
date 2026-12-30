@@ -1,5 +1,7 @@
 ;;; f32-test.el --- the float32 wire encoding -*- lexical-binding: t -*-
 
+;; SPDX-License-Identifier: GPL-3.0-or-later
+
 ;; Every float that reaches a kernel as buffer data, and every float constant
 ;; compiled into a shader, goes through `nelisp-gpu--f32-bits'.  It used to
 ;; mask the exponent with #xff and do nothing else, which is correct only

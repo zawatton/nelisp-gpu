@@ -1,5 +1,7 @@
 ;;; nelisp-gpu-compile.el --- s-expr kernel DSL -> SPIR-V compiler  -*- lexical-binding: t; -*-
 
+;; SPDX-License-Identifier: GPL-3.0-or-later
+
 ;; Phase 2 of nelisp-gpu: a small compiler that lowers a compute kernel
 ;; written as elisp s-expressions to a SPIR-V binary module, which runs
 ;; as native GPU code under Vulkan (host/vkcompute, host/vkmatmul).

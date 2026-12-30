@@ -128,3 +128,7 @@ make tools-check          # what is installed
 make derisk N=4096        # build host + compile shader + run on GPU (needs glslang)
 make host && make run     # if you already have kernels/vadd.spv
 #+end_src
+
+* Licence
+GPL-3.0-or-later, see [[file:LICENSE][LICENSE]].  The numbers in lisp/nv-abi/ come from the headers of
+NVIDIA/open-gpu-kernel-modules, which are under the MIT licence.

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Device creation with the features the generated kernels declare.
  *
  * Besides Shader, the only capabilities they use are DotProduct and

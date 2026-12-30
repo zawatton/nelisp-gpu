@@ -1,5 +1,7 @@
 ;;; nv-report.el --- what is needed to add a card -*- lexical-binding: t; -*-
 
+;; SPDX-License-Identifier: GPL-3.0-or-later
+
 ;; Prints what the driver reports about the NVIDIA cards, for adding one.
 ;; It prints no GPU UUID, host name, user name or path.  Read-only requests
 ;; only.  NELISP_NV_ALLOW_GENERATED=1 accepts a `generated' ABI file.

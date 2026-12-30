@@ -1,5 +1,7 @@
 ;;; chunk-linear-kernel-test.el --- chunk graph kernels -*- lexical-binding: t; -*-
 
+;; SPDX-License-Identifier: GPL-3.0-or-later
+
 ;; `split-to-block', `linear-int8-block-tile' and `logit-at-par' against the
 ;; same arithmetic on the CPU.  The tile takes 512 outputs, 8 token rows and 64
 ;; weight words at a time, and needs multiples of those; the sizes below are

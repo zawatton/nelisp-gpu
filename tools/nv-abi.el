@@ -1,5 +1,7 @@
 ;;; nv-abi.el --- write and check an ABI data file -*- lexical-binding: t; -*-
 
+;; SPDX-License-Identifier: GPL-3.0-or-later
+
 ;; NV_ABI_BIN names the compiled tools/nv-abi-check.c, NV_TAG the version
 ;; its headers must be of, and NV_ABI_MODE is `generate' or `check'.
 ;; Generating keeps the status of an existing file whose values do not

@@ -1,5 +1,7 @@
 ;;; ternary-kernel-test.el --- the two-bit weight kernels -*- lexical-binding: t -*-
 
+;; SPDX-License-Identifier: GPL-3.0-or-later
+
 ;; `ternary-rows' and its transpose read sixteen two-bit fields per word and a
 ;; scale per 128 columns.  Both are checked against the same arithmetic written
 ;; out in Elisp, and against each other through <W.x, g> = <x, W'.g>, which no

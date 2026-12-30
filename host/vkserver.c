@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* vkserver.c -- persistent Vulkan compute server (resident-buffer aware).
  *
  * Keeps the device, queue, command pool, descriptor pool, fence and the

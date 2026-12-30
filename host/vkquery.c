@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Describe the Vulkan device vkserver would use, one "key value" line each.
    The device is picked by the rule of vkserver.c: NELISP_GPU_DEVICE, else
    the first discrete GPU, else the first device.  No logical device is
