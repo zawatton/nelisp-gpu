@@ -107,6 +107,20 @@ hand-written C in the final run path.
   transformer (training and inference) can run on the GPU; size models
   to GPU VRAM.
 
+* Installed as a package
+
+The package ships the C sources of the host programs, not the programs.
+Build them once with =M-x nelisp-gpu-build-server= (in batch:
+=(nelisp-gpu-build-server)=).  It needs a C compiler (=cc=, or =$CC=), the
+Vulkan headers and the loader, and writes into
+=$XDG_CACHE_HOME/nelisp-gpu/= (default =~/.cache/nelisp-gpu/=).  Nothing
+is compiled when a library is loaded.
+
+=nelisp-gpu-server-bin= keeps its default =host/vkserver=, which is looked
+for under =default-directory=, then beside the library, then in that cache;
+any other value is used as it is.  =tools/make-recipe= makes the package and
+its nelix recipe; =tools/register-local.sh= adds both to the local registry.
+
 * Build / run
 
 #+begin_src sh

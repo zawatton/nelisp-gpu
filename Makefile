@@ -22,7 +22,7 @@ NN      ?= 512
 # The driver interface and the NVIDIA driver files also run on NeLisp from
 # source, so they are not compiled.
 GPU_ELC := $(patsubst %.el,%.elc,\
-  $(filter-out lisp/nelisp-gpu-nv% lisp/nelisp-gpu-driver%,$(wildcard lisp/*.el)))
+  $(filter-out lisp/nelisp-gpu-nv% lisp/nelisp-gpu-driver% lisp/nelisp-gpu-host%,$(wildcard lisp/*.el)))
 
 lisp/%.elc: lisp/%.el
 	$(EMACS) -Q --batch -L lisp \

@@ -14,6 +14,7 @@
 
 ;;; Code:
 
+(require 'nelisp-gpu-host)
 (require 'nelisp-gpu-run)   ; f32 encode/decode, write-kernel
 
 (defconst nelisp-gpu--op-run 0)
@@ -27,7 +28,9 @@
 (defconst nelisp-gpu--op-upload-file 8)
 
 (defvar nelisp-gpu-server-bin "host/vkserver"
-  "Path to the persistent server binary (relative to `default-directory').")
+  "Path to the persistent server binary.
+The default is resolved by `nelisp-gpu-host-program'; any other value is
+used as it is, relative to `default-directory'.")
 (defvar nelisp-gpu--server-proc nil)
 (defvar nelisp-gpu--server-out "")
 (defvar nelisp-gpu--server-kdir nil)
@@ -72,6 +75,14 @@
   "Compile kernel NAME for the running server now rather than at first use."
   (nelisp-gpu--write-server-kernel name nelisp-gpu--server-kdir))
 
+(defun nelisp-gpu--server-program ()
+  "Return the server program, or signal how to build it."
+  (let ((program (nelisp-gpu-host-program nelisp-gpu-server-bin "vkserver")))
+    (unless (file-executable-p program)
+      (error "nelisp-gpu: no server program %s; run M-x nelisp-gpu-build-server (or make server in a checkout)"
+             program))
+    program))
+
 (defun nelisp-gpu-server-start (&optional kernels)
   "Start the persistent GPU server over a temp dir of SPIR-V kernels.
 KERNELS are compiled now; any other kernel is compiled when a request first
@@ -86,7 +97,7 @@ names it (compiling all of them took about 20 seconds)."
     (setq nelisp-gpu--server-proc
           (make-process
            :name "vkserver"
-           :command (list (expand-file-name nelisp-gpu-server-bin) dir)
+           :command (list (nelisp-gpu--server-program) dir)
            :connection-type 'pipe
            :coding 'binary
            :noquery t

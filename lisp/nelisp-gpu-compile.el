@@ -28,6 +28,21 @@
 
 (require 'cl-lib)
 
+;; Some NeLisp builds lack `frexp' and `ldexp'; the float32 codec needs both.
+;; Real Emacs keeps its own.
+(unless (fboundp 'frexp)
+  (defun frexp (x)
+    "Return (S . E) with X = S * 2^E and 0.5 <= |S| < 1; finite X only."
+    (let ((s (float x)) (e 0))
+      (unless (= s 0.0)
+        (while (>= (abs s) 1.0) (setq s (/ s 2.0) e (1+ e)))
+        (while (< (abs s) 0.5) (setq s (* s 2.0) e (1- e))))
+      (cons s e))))
+(unless (fboundp 'ldexp)
+  (defun ldexp (s e)
+    "Return S * 2^E."
+    (* s (expt 2.0 e))))
+
 ;; --- compilation state (dynamically bound in `nelisp-gpu-compile') ----
 (defvar nelisp-gpu--next)      ; next result id
 (defvar nelisp-gpu--decos)     ; decoration instructions (word lists)

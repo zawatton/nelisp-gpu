@@ -1,0 +1,35 @@
+#!/bin/sh
+# Make dist/<name>-<version>.tar.gz and registry/packages/nelisp/<name>.el
+# from manifest.el.  Only the files the manifest lists are packed.
+#
+# The recipe names its source NL_DIST_URL/<tarball>.  The default, file://dist,
+# is relative to the current directory; tools/register-local.sh makes it
+# absolute.  Do not commit a recipe made with another NL_DIST_URL.
+set -eu
+ulimit -v 8388608
+root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
+emacs=${EMACS:-emacs}
+base=${NL_DIST_URL:-file://dist}
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+export NL_MANIFEST="$root/manifest.el"
+"$emacs" -Q --batch -l "$root/tools/recipe.el" -f nl-recipe-info >"$tmp/info"
+name=$(sed -n 1p "$tmp/info")
+version=$(sed -n 2p "$tmp/info")
+top=$name-$version
+mkdir "$tmp/$top"
+for file in $(sed -n 3p "$tmp/info"); do
+    mkdir -p "$tmp/$top/$(dirname "$file")"
+    cp -R "$root/$file" "$tmp/$top/$file"
+done
+find "$tmp/$top" -type f \( -name '*.elc' -o -name '*.eln' -o -name '*~' -o -name '#*' \) -delete
+find "$tmp/$top" -type d -exec chmod 755 {} +
+find "$tmp/$top" -type f -exec chmod 644 {} +
+mkdir -p "$root/dist" "$root/registry/packages/nelisp"
+LC_ALL=C tar -C "$tmp" --sort=name --format=gnu --owner=0 --group=0 --numeric-owner \
+    --mtime=@0 -cf - "$top" | gzip -n -9 >"$root/dist/$top.tar.gz"
+hash=$(sha256sum "$root/dist/$top.tar.gz" | cut -d' ' -f1)
+NL_URL="$base/$top.tar.gz" NL_HASH="sha256-$hash" \
+    NL_OUT="$root/registry/packages/nelisp/$name.el" \
+    "$emacs" -Q --batch -l "$root/tools/recipe.el" -f nl-recipe-write
+echo "$name $version $hash"

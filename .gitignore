@@ -11,3 +11,4 @@ kernels/spirv-val/
 *~
 /build/
 /host/vkquery
+/dist/

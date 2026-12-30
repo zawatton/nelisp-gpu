@@ -13,6 +13,7 @@
 ;;; Code:
 
 (require 'nelisp-gpu-driver)
+(require 'nelisp-gpu-host)
 
 (defvar nelisp-gpu-server-bin)
 
@@ -36,13 +37,15 @@ VK_KHR_shader_integer_dot_product and its feature, which is optional.")
 (defun nelisp-gpu-driver-vulkan--present-p ()
   "Return non-nil if the server binary is there."
   (file-executable-p
-   (expand-file-name (if (boundp 'nelisp-gpu-server-bin)
-                         nelisp-gpu-server-bin
-                       "host/vkserver"))))
+   (nelisp-gpu-host-program (if (boundp 'nelisp-gpu-server-bin)
+                                nelisp-gpu-server-bin
+                              "host/vkserver")
+                            "vkserver")))
 
 (defun nelisp-gpu-driver-vulkan--device ()
   "Return the output of vkquery as an alist, or nil."
-  (let ((program (expand-file-name nelisp-gpu-vulkan-query-bin)))
+  (let ((program (nelisp-gpu-host-program nelisp-gpu-vulkan-query-bin
+                                          "vkquery")))
     (when (file-executable-p program)
       (with-temp-buffer
         (when (eql 0 (call-process program nil t nil))
@@ -95,7 +98,7 @@ VK_KHR_shader_integer_dot_product and its feature, which is optional.")
                         (t 'verified))
           :missing missing
           :message (cond ((not (nelisp-gpu-driver-vulkan--present-p))
-                          "host/vkserver is not built: make server")
+                          "host/vkserver is not built: make server, or M-x nelisp-gpu-build-server")
                          ((not device)
                           "host/vkquery is not built or found no device")
                          (missing
