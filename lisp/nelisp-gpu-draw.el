@@ -81,8 +81,9 @@
 (cl-defun nelisp-gpu-draw-image (width height &key (kind 'target) (format 'rgba8)
                                        (levels 1) (samples 1) cube)
   "Create an image.  KIND is `target', `depth' (with stencil) or `texture'.
-FORMAT is `rgba8' or `rgba32f'."
-  (let ((f (pcase format ('rgba8 0) ('rgba32f 1) (_ (error "Bad format")))))
+FORMAT is `rgba8', `rgba32f' or, for a texture, `srgba8'."
+  (let ((f (pcase format ('rgba8 0) ('rgba32f 1) ('srgba8 2)
+              (_ (error "Bad format")))))
     (nelisp-gpu-draw--image-make
      :width width :height height :format f :samples samples
      :handle (nelisp-gpu-draw--call

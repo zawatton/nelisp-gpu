@@ -279,6 +279,12 @@
       (draw-test-refused "no size" (nelisp-gpu-draw-image 0 4))
       (draw-test-refused "too many levels" (nelisp-gpu-draw-image 4 4 :levels 9))
       (draw-test-refused "bad samples" (nelisp-gpu-draw-image 4 4 :samples 3))
+      (draw-test-refused "sRGB target"
+        (nelisp-gpu-draw-image 4 4 :format 'srgba8))
+      (draw-test-refused "sRGB depth"
+        (nelisp-gpu-draw-image 4 4 :kind 'depth :format 'srgba8))
+      (draw-test-refused "unknown format"
+        (nelisp-gpu-draw--call 20 (nelisp-gpu-draw--u 2 3 4 4 1 1 0)))
       (draw-test-refused "not SPIR-V"
                          (draw-test-pipeline (make-string 64 1) fs))
       (draw-test-refused "truncated module"

@@ -89,7 +89,7 @@ static int g_submit(void){
 }
 
 /* ---- images ---- */
-static VkFormat g_cfmt(uint32_t f){ return f==0?VK_FORMAT_R8G8B8A8_UNORM:VK_FORMAT_R32G32B32A32_SFLOAT; }
+static VkFormat g_cfmt(uint32_t f){ return f==0?VK_FORMAT_R8G8B8A8_UNORM:f==2?VK_FORMAT_R8G8B8A8_SRGB:VK_FORMAT_R32G32B32A32_SFLOAT; }
 static VkImageAspectFlags g_aspect(const GImg *g){
   return g->kind==1 ? VK_IMAGE_ASPECT_DEPTH_BIT|VK_IMAGE_ASPECT_STENCIL_BIT : VK_IMAGE_ASPECT_COLOR_BIT; }
 
@@ -154,7 +154,7 @@ static void g_init_layout(VkImage img,const GImg *g,uint32_t levels){
 static int g_image_new(uint32_t kind,uint32_t fmt,uint32_t w,uint32_t h,uint32_t levels,
                        uint32_t samples,uint32_t cube){
   int i=0; while(i<G_MAXIMG-2 && gimg[i].used) i++;
-  if(i==G_MAXIMG-2||kind>2||fmt>1||!w||!h||w>G_MAXDIM||h>G_MAXDIM||cube>1
+  if(i==G_MAXIMG-2||kind>2||fmt>2||(fmt==2&&kind!=2)||!w||!h||w>G_MAXDIM||h>G_MAXDIM||cube>1
      ||(samples!=1&&samples!=4)||!levels||levels>14||(levels>1&&(1u<<(levels-1))>(w>h?w:h))
      ||(cube&&(w!=h||kind==1))||(samples==4&&(levels!=1||cube||kind==2))) return -1;
   GImg *g=&gimg[i]; memset(g,0,sizeof(*g));
@@ -220,7 +220,7 @@ static int g_image_write(GCur *c){
   int ds=g && g->kind==1;
   G_NEED(!c->bad && c->at==c->n && g && g->samples==1 && g_rect_ok(g,level,ds?0:face,x,y,w,h)
          && (!ds || (face<=1 && gdsfmt==VK_FORMAT_D24_UNORM_S8_UINT)),"image write");
-  G_NEED((uint64_t)w*h*(ds?(face?1:4):g->fmt?16:4)==n,"image write size");
+  G_NEED((uint64_t)w*h*(ds?(face?1:4):g->fmt==1?16:4)==n,"image write size");
   void *p=g_stage(n); G_NEED(p,"staging"); memcpy(p,px,n); vkUnmapMemory(dev,gubmem);
   G_NEED(g_begin(),"begin");
   VkBufferImageCopy r={0}; r.imageSubresource=(VkImageSubresourceLayers){VK_IMAGE_ASPECT_COLOR_BIT,level,face,1};
@@ -242,7 +242,7 @@ static int g_image_copy(GCur *c){
   int ds=argb>=2;
   G_NEED(!c->bad && c->at==c->n && g && argb<=3 && (g->kind==1)==ds && g_rect_ok(g,level,face,x,y,w,h)
          && (!ds || (g->samples==1 && gdsfmt==VK_FORMAT_D24_UNORM_S8_UINT)),"image copy");
-  uint64_t words=argb==3?((uint64_t)w*h+3)/4:(uint64_t)w*h*(g->fmt&&!argb?4:1);
+  uint64_t words=argb==3?((uint64_t)w*h+3)/4:(uint64_t)w*h*(g->fmt==1&&!argb?4:1);
   G_NEED(dst<(uint32_t)nres && res[dst].used && (uint64_t)off+words<=res[dst].size,"copy destination");
   VkImage src=g->rimg?g->rimg:g->img;
   if(argb==1) G_NEED(g_image(VK_FORMAT_B8G8R8A8_UNORM,w,h,1,1,1,
@@ -521,7 +521,7 @@ static int g_parse_draw(GCur *c,GDraw *d,uint32_t color,int depth,uint32_t sampl
     G_NEED(!c->bad && u<G_UNITS && d->tex[u]==G_NONE && g_get_img(t) && s<G_MAXSMP && gsmp[s].used,"texture");
     GImg *g=&gimg[t]; G_NEED(g->kind!=1,"depth texture");
     G_NEED(!p->unit[u] || (p->unit[u]==2)==g->cube,"texture type differs from shader");
-    if(g->fmt && gsmp[s].linear){ VkFormatProperties fp; vkGetPhysicalDeviceFormatProperties(pd,g_cfmt(1),&fp);
+    if(g->fmt==1 && gsmp[s].linear){ VkFormatProperties fp; vkGetPhysicalDeviceFormatProperties(pd,g_cfmt(1),&fp);
       G_NEED(fp.optimalTilingFeatures&VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT,"no linear float"); }
     d->tex[u]=t; d->smp[u]=s; }
   d->first=g_u32(c); d->count=g_u32(c); d->inst=g_u32(c);
