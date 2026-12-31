@@ -164,6 +164,9 @@ static int g_image_new(uint32_t kind,uint32_t fmt,uint32_t w,uint32_t h,uint32_t
   VkImageUsageFlags use=VK_IMAGE_USAGE_TRANSFER_SRC_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT
     |(kind==1?VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT:VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
   VkImageUsageFlags single=use|(kind==1?0:VK_IMAGE_USAGE_SAMPLED_BIT);
+  VkSampleCountFlags sampled=kind==1?glim.sampledImageDepthSampleCounts&glim.sampledImageStencilSampleCounts
+    :glim.sampledImageColorSampleCounts;
+  if(samples==4 && (sampled&VK_SAMPLE_COUNT_4_BIT)) use|=VK_IMAGE_USAGE_SAMPLED_BIT;
   if(!g_image(vf,w,h,levels,g->layers,samples,samples==1?single:use,cube,&g->img,&g->mem,&g->bytes)) goto fail;
   if(samples==4 && kind!=1 && !g_image(vf,w,h,1,1,1,single,0,&g->rimg,&g->rmem,&g->bytes)) goto fail;
   if(kind!=1){ g->view=g_view(g,g->rimg?g->rimg:g->img,cube?VK_IMAGE_VIEW_TYPE_CUBE:VK_IMAGE_VIEW_TYPE_2D,
@@ -671,6 +674,8 @@ fail:
 }
 
 /* ---- set-up on the first drawing request ---- */
+#include "vkmsaa.h"
+
 static int g_init(void){
   if(g_ready) return g_ready>0;
   g_ready=-1;
@@ -723,6 +728,7 @@ fail: return 0;
 #define OP_PIPELINE_CREATE 27
 #define OP_PIPELINE_FREE 28
 #define OP_DRAW_BATCH 29
+#define OP_MS_COPY 30
 
 /* u32 length; payload.  With the top bit of length set, the rest of it is the
  * length of a path and the payload is that file. */
@@ -767,6 +773,7 @@ static void handle_draw(uint32_t op){
       if(!c.bad && c.at==c.n && h<G_MAXPIPE && gpipe[h].refs){ ok=1;
         if(!--gpipe[h].refs){ vkDestroyPipeline(dev,gpipe[h].pipe,NULL); free(gpipe[h].key); gpipe[h].key=NULL; } } }
     else if(op==OP_DRAW_BATCH) ok=g_batch(&c);
+    else if(op==OP_MS_COPY) ok=g_ms_copy(&c);
   }
   free(p);
   wr_u32(ok?0:1); if(wants) wr_u32(ok?(uint32_t)handle:0);

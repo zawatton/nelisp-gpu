@@ -49,7 +49,7 @@
  *   nothing to do with the GPU.  Here the caller sends a path and the server
  *   reads the region straight into mapped device memory.
  *
- *   Drawing (opcodes 20..29).  Each is u32 OPCODE; u32 length; payload of
+ *   Drawing (opcodes 20..30).  Each is u32 OPCODE; u32 length; payload of
  *   u32/f32 words (blobs padded to 4 bytes).  With the top bit of length set
  *   the other bits are a path length and the payload is read from that file.
  *   Response: u32 status; creating requests add u32 handle (0 on failure).
@@ -76,6 +76,10 @@
  *        sref_back line_width push[4] nvb {resident byte_offset}
  *        index_type(0,1=u16,2=u32) [resident byte_offset] ubytes uniform
  *        ntex {unit image sampler} first count instances
+ *   30 MS_COPY: color depth resident direction(0 out,
+ *      1 back; back, a depth is written only when bit 31 of its word is set): every sample of a
+ *      4-sample pair, three words each (RGBA8, 24 bit depth, stencil) at
+ *      ((y*w+x)*4+sample)*3.  Needs D24S8 and sampled 4-sample images.
  *   Viewport and scissor use pixel coordinates with the origin at the top
  *   left; clip space +y is up (as in OpenGL), depth is 0..1.  With bit 8 of a
  *   batch clip space -y is up instead, for targets stored bottom row first;
@@ -839,7 +843,7 @@ int main(int argc,char**argv){
     else if(op==OP_RUN_REPEAT) handle_run_repeat();
     else if(op==OP_READ_RAW) handle_read_raw();
     else if(op==OP_TEXT_STATUS){ text_status=1; wr_u32(0); fflush(stdout); }
-    else if(op>=OP_IMAGE_CREATE && op<=OP_DRAW_BATCH) handle_draw(op);
+    else if(op>=OP_IMAGE_CREATE && op<=OP_MS_COPY) handle_draw(op);
     else { fprintf(stderr,"vkserver: bad opcode %u\n",op); return 2; }
   }
   return 0;

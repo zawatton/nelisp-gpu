@@ -133,6 +133,18 @@ With ARGB the words are ARGB32 (bytes B G R A), ready for display."
                             :argb argb :level level :face face)
       (nelisp-gpu-server-read-file buffer 0 words))))
 
+(cl-defun nelisp-gpu-draw-ms-copy (color depth buffer &key write)
+  "Move every sample of the 4-sample images COLOR and DEPTH.
+They go into the resident BUFFER, or with WRITE from BUFFER into the images.
+BUFFER holds three words per sample (RGBA8, 24 bit depth, stencil), sample S
+of pixel (X, Y) at word (((Y * WIDTH) + X) * 4 + S) * 3.  With WRITE the depth
+of a sample is set only when bit 31 of its depth word is set, because not all
+devices give the 24 bits back unchanged."
+  (nelisp-gpu-draw--call
+   30 (nelisp-gpu-draw--u (nelisp-gpu-draw-image-handle color)
+                          (nelisp-gpu-draw-image-handle depth)
+                          buffer (if write 1 0))))
+
 (defun nelisp-gpu-draw-mipmap (image)
   "Fill the smaller levels of IMAGE from level 0."
   (nelisp-gpu-draw--call
@@ -247,42 +259,71 @@ ATTRIBUTES a list of (LOCATION BINDING FORMAT OFFSET)."
 
 ;;;; Batches
 
+(defvar nelisp-gpu-draw--last nil
+  "(KEY HEAD . TAIL) of the last draw encoded.
+The draws of a frame often differ in their uniforms only.")
+
+(defun nelisp-gpu-draw--around (draw width height)
+  "Return (HEAD . TAIL), the encoding of DRAW around its uniform block.
+HEAD ends before the length of the block; WIDTH and HEIGHT are the target's."
+  (let ((key (list width height
+                   (plist-get draw :pipeline) (plist-get draw :viewport)
+                   (plist-get draw :scissor) (plist-get draw :depth-range)
+                   (plist-get draw :blend-color) (plist-get draw :stencil-ref)
+                   (plist-get draw :line-width) (plist-get draw :push)
+                   (plist-get draw :buffers) (plist-get draw :index)
+                   (plist-get draw :textures) (plist-get draw :first)
+                   (plist-get draw :count) (plist-get draw :instances))))
+    (if (equal key (car nelisp-gpu-draw--last))
+        (cdr nelisp-gpu-draw--last)
+      (let* ((vp (or (plist-get draw :viewport) (list 0 0 width height)))
+             (sc (or (plist-get draw :scissor) (list 0 0 width height)))
+             (range (or (plist-get draw :depth-range) '(0 1)))
+             (ref (or (plist-get draw :stencil-ref) 0))
+             (index (plist-get draw :index))
+             (textures (plist-get draw :textures))
+             (head
+              (concat
+               (apply #'nelisp-gpu-draw--u (plist-get draw :pipeline) vp)
+               (apply #'nelisp-gpu-draw--f range)
+               (apply #'nelisp-gpu-draw--u sc)
+               (apply #'nelisp-gpu-draw--f
+                      (or (plist-get draw :blend-color) '(0 0 0 0)))
+               (if (consp ref) (nelisp-gpu-draw--u (car ref) (cadr ref))
+                 (nelisp-gpu-draw--u ref ref))
+               (apply #'nelisp-gpu-draw--f (or (plist-get draw :line-width) 1)
+                      (or (plist-get draw :push) '(0 0 0 0)))
+               (nelisp-gpu-draw--u (length (plist-get draw :buffers)))
+               (mapconcat (lambda (b) (nelisp-gpu-draw--u (car b) (cdr b)))
+                          (plist-get draw :buffers) "")
+               (if index
+                   (nelisp-gpu-draw--u (pcase (nth 0 index) ('u16 1) ('u32 2)
+                                              (_ (error "Bad index type")))
+                                       (nth 1 index) (or (nth 2 index) 0))
+                 (nelisp-gpu-draw--u 0))))
+             (tail
+              (concat
+               (nelisp-gpu-draw--u (length textures))
+               (mapconcat (lambda (x)
+                            (nelisp-gpu-draw--u
+                             (nth 0 x) (nelisp-gpu-draw-image-handle (nth 1 x))
+                             (nth 2 x)))
+                          textures "")
+               (nelisp-gpu-draw--u (or (plist-get draw :first) 0)
+                                   (plist-get draw :count)
+                                   (or (plist-get draw :instances) 1)))))
+        ;; The key holds the caller's lists: keep our own.
+        (setq nelisp-gpu-draw--last (cons (copy-tree key) (cons head tail)))
+        (cdr nelisp-gpu-draw--last)))))
+
 (defun nelisp-gpu-draw--encode (draw width height)
   "Encode the plist DRAW for a target of WIDTH by HEIGHT."
-  (let* ((vp (or (plist-get draw :viewport) (list 0 0 width height)))
-         (sc (or (plist-get draw :scissor) (list 0 0 width height)))
-         (range (or (plist-get draw :depth-range) '(0 1)))
-         (ref (or (plist-get draw :stencil-ref) 0))
-         (index (plist-get draw :index))
-         (uniform (or (plist-get draw :uniform) ""))
-         (textures (plist-get draw :textures)))
-    (concat
-     (apply #'nelisp-gpu-draw--u (plist-get draw :pipeline) vp)
-     (apply #'nelisp-gpu-draw--f range)
-     (apply #'nelisp-gpu-draw--u sc)
-     (apply #'nelisp-gpu-draw--f (or (plist-get draw :blend-color) '(0 0 0 0)))
-     (if (consp ref) (nelisp-gpu-draw--u (car ref) (cadr ref))
-       (nelisp-gpu-draw--u ref ref))
-     (apply #'nelisp-gpu-draw--f (or (plist-get draw :line-width) 1)
-            (or (plist-get draw :push) '(0 0 0 0)))
-     (nelisp-gpu-draw--u (length (plist-get draw :buffers)))
-     (mapconcat (lambda (b) (nelisp-gpu-draw--u (car b) (cdr b)))
-                (plist-get draw :buffers) "")
-     (if index
-         (nelisp-gpu-draw--u (pcase (nth 0 index) ('u16 1) ('u32 2)
-                                    (_ (error "Bad index type")))
-                             (nth 1 index) (or (nth 2 index) 0))
-       (nelisp-gpu-draw--u 0))
-     (nelisp-gpu-draw--u (length uniform))
-     (nelisp-gpu-draw--blob uniform)
-     (nelisp-gpu-draw--u (length textures))
-     (mapconcat (lambda (x)
-                  (nelisp-gpu-draw--u (nth 0 x)
-                                      (nelisp-gpu-draw-image-handle (nth 1 x))
-                                      (nth 2 x)))
-                textures "")
-     (nelisp-gpu-draw--u (or (plist-get draw :first) 0) (plist-get draw :count)
-                         (or (plist-get draw :instances) 1)))))
+  (let ((around (nelisp-gpu-draw--around draw width height))
+        (uniform (or (plist-get draw :uniform) "")))
+    (concat (car around)
+            (nelisp-gpu-draw--u (length uniform))
+            (nelisp-gpu-draw--blob uniform)
+            (cdr around))))
 
 (defun nelisp-gpu-draw--clear-modules ()
   "Return the two modules which fill the viewport with the push constant."
