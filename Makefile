@@ -101,6 +101,11 @@ chunk-linear: host/vkserver
 
 # Compile every DSL kernel and validate it; fails if any is invalid or none
 # was checked.  The binaries are left in SPIRV_OUT.
+# NL_CANVAS_SRC names the src directory of nl-canvas, the CPU reference.
+.PHONY: frame-test
+frame-test: host/vkserver
+	NL_CANVAS_SRC='$(NL_CANVAS_SRC)' $(EMACS) -Q --batch -L lisp -l test/frame-test.el
+
 SPIRV_VAL ?= spirv-val
 SPIRV_OUT ?= kernels/spirv-val
 spirv-val: compile

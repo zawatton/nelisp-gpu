@@ -5,6 +5,7 @@
 ;; Run through "make spirv-val".  SPIRV_VAL names the validator and SPIRV_OUT
 ;; the directory the kernels are written to.
 (require 'nelisp-gpu-kernels)
+(require 'nelisp-gpu-frame)        ; adds its kernels
 
 (let* ((name (or (getenv "SPIRV_VAL") "spirv-val"))
        (val (executable-find name))

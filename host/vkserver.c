@@ -29,6 +29,17 @@
  *   OP_FREE=2: u32 handle;
  *   Response: u32 status.
  *
+ *   OP_READ_RAW=10: u32 handle; u32 offset; u32 count (words); u32 pathlen;
+ *                   char path[pathlen];
+ *   Response: u32 status; and, only when pathlen is 0 and status is 0, the
+ *   count*4 bytes of the buffer, unconverted.  With a path the bytes go to
+ *   that file (mode 0600, symbolic links refused).
+ *
+ *   OP_TEXT_STATUS=11: no operands.  Every status and handle word from then
+ *   on (including the reply to this request) is written as a decimal line,
+ *   for clients which cannot receive binary process output.  Result payloads
+ *   stay binary, so such a client must ask for none.
+ *
  *   OP_UPLOAD_FILE=8: u32 pathlen; char path[pathlen]; u32 off_lo; u32 off_hi;
  *                     u32 nfloats;
  *   Response: u32 status; u32 handle.
@@ -44,6 +55,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <sys/stat.h>
 #include "vkfeatures.h"
 
 #define VK_CHECK(x) do{VkResult _r=(x);if(_r!=VK_SUCCESS){\
@@ -59,6 +73,8 @@
 #define OP_WRITE_RESIDENT 7
 #define OP_UPLOAD_FILE 8
 #define OP_RUN_REPEAT 9
+#define OP_READ_RAW 10
+#define OP_TEXT_STATUS 11
 
 static VkInstance inst;
 static VkPhysicalDevice pd;
@@ -112,7 +128,10 @@ typedef struct {
 static Compiled comp[MAXCOMP];
 
 static int rd_u32(uint32_t *v){ return fread(v,4,1,stdin)==1; }
-static void wr_u32(uint32_t v){ fwrite(&v,4,1,stdout); }
+static int text_status;
+static void wr_u32(uint32_t v){
+  if(text_status) printf("%u\n",v); else fwrite(&v,4,1,stdout);
+}
 
 static uint32_t mtype(uint32_t bits, VkMemoryPropertyFlags w){
   VkPhysicalDeviceMemoryProperties mp; vkGetPhysicalDeviceMemoryProperties(pd,&mp);
@@ -434,6 +453,80 @@ static void handle_free(void){
   wr_u32(0); fflush(stdout);
 }
 
+/* Host buffer kept for read-back.  Cached memory is preferred: reading
+ * uncached memory with the CPU is many times slower. */
+static VkBuffer rb_buf; static VkDeviceMemory rb_mem; static uint32_t rb_words;
+static void readback_reserve(uint32_t words){
+  if(words<=rb_words) return;
+  if(rb_words){ vkDestroyBuffer(dev,rb_buf,NULL); vkFreeMemory(dev,rb_mem,NULL); rb_words=0; }
+  VkBufferCreateInfo bi={VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+  bi.size=(VkDeviceSize)words*4; bi.usage=VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+  VK_CHECK(vkCreateBuffer(dev,&bi,NULL,&rb_buf));
+  VkMemoryRequirements r; vkGetBufferMemoryRequirements(dev,rb_buf,&r);
+  VkMemoryAllocateInfo ai={VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO}; ai.allocationSize=r.size;
+  int ti=mtype_opt(r.memoryTypeBits,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT
+    |VK_MEMORY_PROPERTY_HOST_COHERENT_BIT|VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+  if(ti<0) ti=(int)mtype(r.memoryTypeBits,
+    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+  ai.memoryTypeIndex=(uint32_t)ti;
+  VK_CHECK(vkAllocateMemory(dev,&ai,NULL,&rb_mem));
+  VK_CHECK(vkBindBufferMemory(dev,rb_buf,rb_mem,0));
+  rb_words=words;
+}
+
+static int write_private_file(const char *path, const void *data, size_t n){
+  int fd=open(path,O_WRONLY|O_CREAT|O_NOFOLLOW|O_NONBLOCK,0600);
+  if(fd<0) return 0;
+  struct stat st;
+  int ok = fstat(fd,&st)==0 && S_ISREG(st.st_mode) && fchmod(fd,0600)==0
+    && ftruncate(fd,0)==0;
+  const char *p=data;
+  while(ok && n){ ssize_t w=write(fd,p,n); if(w<=0) ok=0; else { p+=w; n-=(size_t)w; } }
+  if(close(fd)!=0) ok=0;
+  return ok;
+}
+
+static void handle_read_raw(void){
+  uint32_t h, off, n, plen;
+  if(!rd_u32(&h)||!rd_u32(&off)||!rd_u32(&n)||!rd_u32(&plen)) exit(0);
+  if(plen>4095){ fprintf(stderr,"vkserver: bad path length %u\n",plen); exit(2); }
+  char path[4096];
+  if(plen && fread(path,1,plen,stdin)!=plen) exit(0);
+  path[plen]=0;
+  if(h>=(uint32_t)nres || !res[h].used || (uint64_t)off+n>res[h].size){
+    fprintf(stderr,"vkserver: bad read of %u (%u+%u)\n",h,off,n);
+    wr_u32(1); fflush(stdout); return;
+  }
+  void *p=NULL;
+  if(n){
+    readback_reserve(n);
+    VK_CHECK(vkResetCommandBuffer(cmd,0));
+    VkCommandBufferBeginInfo bg={VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    bg.flags=VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    VK_CHECK(vkBeginCommandBuffer(cmd,&bg));
+    VkMemoryBarrier mb={VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    mb.srcAccessMask=VK_ACCESS_SHADER_WRITE_BIT|VK_ACCESS_TRANSFER_WRITE_BIT;
+    mb.dstAccessMask=VK_ACCESS_TRANSFER_READ_BIT;
+    vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,VK_PIPELINE_STAGE_TRANSFER_BIT,
+                         0,1,&mb,0,NULL,0,NULL);
+    VkBufferCopy bc={(VkDeviceSize)off*4,0,(VkDeviceSize)n*4};
+    vkCmdCopyBuffer(cmd,res[h].buf,rb_buf,1,&bc);
+    mb.srcAccessMask=VK_ACCESS_TRANSFER_WRITE_BIT; mb.dstAccessMask=VK_ACCESS_HOST_READ_BIT;
+    vkCmdPipelineBarrier(cmd,VK_PIPELINE_STAGE_TRANSFER_BIT,VK_PIPELINE_STAGE_HOST_BIT,
+                         0,1,&mb,0,NULL,0,NULL);
+    VK_CHECK(vkEndCommandBuffer(cmd));
+    VK_CHECK(vkResetFences(dev,1,&fence));
+    VkSubmitInfo si={VK_STRUCTURE_TYPE_SUBMIT_INFO}; si.commandBufferCount=1; si.pCommandBuffers=&cmd;
+    VK_CHECK(vkQueueSubmit(queue,1,&si,fence));
+    VK_CHECK(vkWaitForFences(dev,1,&fence,VK_TRUE,(uint64_t)6e10));
+    VK_CHECK(vkMapMemory(dev,rb_mem,0,(VkDeviceSize)n*4,0,&p));
+  }
+  if(plen) wr_u32(write_private_file(path,p,(size_t)n*4)?0:1);
+  else { wr_u32(0); if(n) fwrite(p,4,n,stdout); }
+  if(n) vkUnmapMemory(dev,rb_mem);
+  fflush(stdout);
+}
+
 /* OP_BATCH: run a sequence of dispatches in ONE command buffer with a
  * memory barrier between them, so intermediate tensors stay resident on
  * the GPU instead of round-tripping to the host between ops (op fusion /
@@ -698,6 +791,8 @@ int main(int argc,char**argv){
     else if(op==OP_WRITE_RESIDENT) handle_write_resident();
     else if(op==OP_UPLOAD_FILE) handle_upload_file();
     else if(op==OP_RUN_REPEAT) handle_run_repeat();
+    else if(op==OP_READ_RAW) handle_read_raw();
+    else if(op==OP_TEXT_STATUS){ text_status=1; wr_u32(0); fflush(stdout); }
     else { fprintf(stderr,"vkserver: bad opcode %u\n",op); return 2; }
   }
   return 0;

@@ -1,4 +1,4 @@
-(:name "nelisp-gpu" :version "0.1.0" :requires ()
+(:name "nelisp-gpu" :version "0.2.0" :requires ()
  :files ("LICENSE" "lisp" "host/vkserver.c" "host/vkquery.c" "host/vkfeatures.h" "README.org")
  :load-paths ("lisp")
  :features (nelisp-gpu-server)

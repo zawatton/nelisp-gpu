@@ -28,13 +28,28 @@
 (defconst nelisp-gpu--op-free-compiled 6)
 (defconst nelisp-gpu--op-write-resident 7)
 (defconst nelisp-gpu--op-upload-file 8)
+(defconst nelisp-gpu--op-read-raw 10)
+(defconst nelisp-gpu--op-text-status 11)
 
 (defvar nelisp-gpu-server-bin "host/vkserver"
   "Path to the persistent server binary.
 The default is resolved by `nelisp-gpu-host-program'; any other value is
 used as it is, relative to `default-directory'.")
 (defvar nelisp-gpu--server-proc nil)
-(defvar nelisp-gpu--server-out "")
+(defvar nelisp-gpu--server-chunks nil
+  "Output of the server since the last request, newest chunk first.")
+(defvar nelisp-gpu--server-got 0
+  "Bytes (or, with text status, lines) in `nelisp-gpu--server-chunks'.")
+(defvar nelisp-gpu--server-text nil
+  "Non-nil when the running server answers with decimal lines.")
+(defvar nelisp-gpu-server-text-status 'auto
+  "Whether status words come back as text instead of binary.
+`auto' asks for text where the Lisp cannot receive binary process output,
+which is detected by `nelisp-gpu--binary-output-p'.  With text replies no
+result can be returned over the pipe; use resident buffers and
+`nelisp-gpu-server-read-file'.")
+(defvar nelisp-gpu--server-shm nil
+  "Private directory for read-back files, or nil.")
 (defvar nelisp-gpu--server-kdir nil)
 (defvar nelisp-gpu--resident nil
   "eq hash-table mapping a float vector to its resident GPU handle.")
@@ -85,16 +100,48 @@ used as it is, relative to `default-directory'.")
              program))
     program))
 
-(defun nelisp-gpu-server-start (&optional kernels)
-  "Start the persistent GPU server over a temp dir of SPIR-V kernels.
-KERNELS are compiled now; any other kernel is compiled when a request first
-names it (compiling all of them took about 20 seconds)."
+(defun nelisp-gpu--server-filter (_process string)
+  "Keep STRING; the chunks are joined once, when the reply is complete."
+  (push string nelisp-gpu--server-chunks)
+  (setq nelisp-gpu--server-got
+        (+ nelisp-gpu--server-got
+           (if nelisp-gpu--server-text
+               (let ((lines 0) (i 0) (n (length string)))
+                 (while (< i n)
+                   (when (= (aref string i) ?\n) (setq lines (1+ lines)))
+                   (setq i (1+ i)))
+                 lines)
+             (length string)))))
+
+(defvar nelisp-gpu--binary-output 'unknown)
+(defun nelisp-gpu--binary-output-p ()
+  "Return non-nil when process output can carry arbitrary bytes."
+  (when (eq nelisp-gpu--binary-output 'unknown)
+    (let* ((chunks nil)
+           (process (make-process
+                     :name "nelisp-gpu-probe"
+                     :command (list "printf" "\\200\\000\\377\\015\\012")
+                     :connection-type 'pipe :coding 'binary :noquery t
+                     :filter (lambda (_p s) (push s chunks))))
+           (tries 0) (got ""))
+      (while (and (< (length got) 5) (< tries 40))
+        (accept-process-output process 0.05)
+        (setq tries (1+ tries)
+              got (apply #'concat (reverse chunks))))
+      (setq nelisp-gpu--binary-output
+            (equal (append got nil) '(128 0 255 13 10)))))
+  nelisp-gpu--binary-output)
+
+(defun nelisp-gpu--server-start (kernels)
+  "Do the work of `nelisp-gpu-server-start' with KERNELS."
   (nelisp-gpu-server-stop)
   (let ((dir (make-temp-file "nlgpu-k" t)))
     (dolist (k kernels)
       (nelisp-gpu--write-server-kernel k dir))
     (setq nelisp-gpu--server-kdir dir
-          nelisp-gpu--server-out ""
+          nelisp-gpu--server-chunks nil
+          nelisp-gpu--server-got 0
+          nelisp-gpu--server-text nil
           nelisp-gpu--resident (make-hash-table :test 'eq))
     (setq nelisp-gpu--server-proc
           (make-process
@@ -104,26 +151,119 @@ names it (compiling all of them took about 20 seconds)."
            :coding 'binary
            :noquery t
            :stderr (get-buffer-create " *vkserver-stderr*")
-           :filter (lambda (_p s)
-                     (setq nelisp-gpu--server-out
-                           (concat nelisp-gpu--server-out s)))))
+           :filter #'nelisp-gpu--server-filter))
+    (when (if (eq nelisp-gpu-server-text-status 'auto)
+              (not (nelisp-gpu--binary-output-p))
+            nelisp-gpu-server-text-status)
+      (setq nelisp-gpu--server-text t)
+      (nelisp-gpu--server-status
+       (nelisp-gpu--u32-bytes nelisp-gpu--op-text-status) "text status"))
     nelisp-gpu--server-proc))
+
+(defun nelisp-gpu-server-start (&optional kernels)
+  "Start the persistent GPU server over a temp dir of SPIR-V kernels.
+KERNELS are compiled now; any other kernel is compiled when a request first
+names it (compiling all of them took about 20 seconds)."
+  (condition-case err
+      (nelisp-gpu--server-start kernels)
+    (void-function
+     (if (eq (car (cdr err)) 'set-process-plist)
+         (error "nelisp-gpu: this runtime lacks set-process-plist and cannot run the GPU server; use a newer one")
+       (signal (car err) (cdr err))))))
 
 (defun nelisp-gpu-server-stop ()
   "Stop the persistent GPU server, if running, and drop resident handles."
   (when (and nelisp-gpu--server-proc (process-live-p nelisp-gpu--server-proc))
     (ignore-errors (delete-process nelisp-gpu--server-proc)))
+  (when (and nelisp-gpu--server-shm (file-directory-p nelisp-gpu--server-shm))
+    (dolist (file (directory-files nelisp-gpu--server-shm t))
+      (unless (file-directory-p file)
+        (ignore-errors (delete-file file))))
+    (ignore-errors (delete-directory nelisp-gpu--server-shm)))
   (setq nelisp-gpu--server-proc nil
+        nelisp-gpu--server-shm nil
         nelisp-gpu--resident nil))
 
-(defun nelisp-gpu--server-xfer (req expected)
-  "Send REQ bytes; wait until EXPECTED response bytes arrive; return them."
-  (setq nelisp-gpu--server-out "")
+(defun nelisp-gpu--server-xfer (req expected &optional short)
+  "Send REQ bytes; wait until EXPECTED response bytes arrive; return them.
+With text status EXPECTED may only cover status and handle words.
+With SHORT non-nil a failure is answered by the status word alone."
+  (when (and nelisp-gpu--server-text (> expected 8))
+    (error "nelisp-gpu: this Lisp cannot receive results over the pipe; use resident buffers and nelisp-gpu-server-read-file"))
+  (setq nelisp-gpu--server-chunks nil
+        nelisp-gpu--server-got 0)
   (process-send-string nelisp-gpu--server-proc req)
-  (while (< (length nelisp-gpu--server-out) expected)
-    (unless (process-live-p nelisp-gpu--server-proc) (error "vkserver died"))
-    (accept-process-output nelisp-gpu--server-proc 10))
-  nelisp-gpu--server-out)
+  (let ((want (if nelisp-gpu--server-text (/ expected 4) expected)))
+    (while (and (< nelisp-gpu--server-got want)
+                ;; A refusal is status 1 and nothing else.
+                (not (and short (>= nelisp-gpu--server-got 4)
+                          (= 1 (aref (car (last nelisp-gpu--server-chunks)) 0)))))
+      (unless (process-live-p nelisp-gpu--server-proc) (error "vkserver died"))
+      (accept-process-output nelisp-gpu--server-proc
+                             ;; A NeLisp with text replies sleeps out long waits.
+                             (if nelisp-gpu--server-text 0.002 10))))
+  (let ((out (apply #'concat (nreverse nelisp-gpu--server-chunks))))
+    (setq nelisp-gpu--server-chunks nil)
+    (if nelisp-gpu--server-text
+        (apply #'concat
+               (mapcar (lambda (line)
+                         (nelisp-gpu--u32-bytes (string-to-number line)))
+                       (split-string out "\n" t)))
+      out)))
+
+(defun nelisp-gpu--server-status (req what)
+  "Send REQ and signal an error naming WHAT unless the status word is zero."
+  (unless (zerop (nelisp-gpu--u32-at (nelisp-gpu--server-xfer req 4) 0))
+    (error "vkserver %s error" what)))
+
+(defun nelisp-gpu--read-raw-request (handle offset count path)
+  (concat (nelisp-gpu--u32-bytes nelisp-gpu--op-read-raw)
+          (nelisp-gpu--u32-bytes handle)
+          (nelisp-gpu--u32-bytes offset)
+          (nelisp-gpu--u32-bytes count)
+          (nelisp-gpu--u32-bytes (length path))
+          path))
+
+(defun nelisp-gpu-server-read-bytes (handle offset count)
+  "Return COUNT words from word OFFSET of buffer HANDLE as a unibyte string.
+Nothing is decoded.  Signal an error where only text replies are possible."
+  (let ((buf (nelisp-gpu--server-xfer
+              (nelisp-gpu--read-raw-request handle offset count "")
+              (+ 4 (* 4 count)) t)))
+    (unless (zerop (nelisp-gpu--u32-at buf 0)) (error "vkserver read error"))
+    (substring buf 4)))
+
+(defun nelisp-gpu-server-shm-file (name)
+  "Return the file NAME in the server's private memory directory.
+The directory is under /dev/shm or the runtime directory, has mode 0700 and
+is removed when the server stops."
+  (unless nelisp-gpu--server-shm
+    (let* ((runtime (getenv "XDG_RUNTIME_DIR"))
+           (temporary-file-directory
+            (cond ((file-writable-p "/dev/shm/") "/dev/shm/")
+                  (runtime (file-name-as-directory runtime))
+                  (t temporary-file-directory))))
+      (setq nelisp-gpu--server-shm (make-temp-file "nlgpu-f" t))
+      (set-file-modes nelisp-gpu--server-shm #o700)
+      (add-hook 'kill-emacs-hook #'nelisp-gpu-server-stop)))
+  (expand-file-name name nelisp-gpu--server-shm))
+
+(defun nelisp-gpu-server-write-file (handle offset count path)
+  "Write COUNT words from word OFFSET of buffer HANDLE to PATH (mode 0600)."
+  (nelisp-gpu--server-status
+   (nelisp-gpu--read-raw-request
+    handle offset count
+    (encode-coding-string (expand-file-name path) 'utf-8 t))
+   "write-file"))
+
+(defun nelisp-gpu-server-read-file (handle offset count)
+  "Like `nelisp-gpu-server-read-bytes', but go through a shared-memory file."
+  (let ((path (nelisp-gpu-server-shm-file "read")))
+    (nelisp-gpu-server-write-file handle offset count path)
+    (with-temp-buffer
+      (set-buffer-multibyte nil)
+      (insert-file-contents-literally path)
+      (buffer-string))))
 
 (defun nelisp-gpu-server-upload (vec)
   "Upload float VEC to a persistent GPU buffer; return its integer handle."
@@ -194,6 +334,19 @@ number of uint32 words."
     (unless (zerop (nelisp-gpu--u32-at buf 0))
       (error "vkserver upload-file error (%s +%d, %d bytes)" path offset nbytes))
     (nelisp-gpu--u32-at buf 4)))
+
+(defun nelisp-gpu-server-alloc (count)
+  "Return the handle of a new resident buffer of COUNT zero words."
+  (nelisp-gpu-server-upload-file "/dev/zero" 0 (* 4 count)))
+
+(defun nelisp-gpu-server-upload-bytes-file (bytes)
+  "Like `nelisp-gpu-server-upload-bytes', but pass BYTES in a shared-memory file.
+The pipe is slow for pictures; see `nelisp-gpu-server-upload-file'."
+  (let ((path (nelisp-gpu-server-shm-file "write"))
+        (coding-system-for-write 'binary))
+    (write-region bytes nil path nil 'silent)
+    (set-file-modes path #o600)
+    (nelisp-gpu-server-upload-file path 0 (length bytes))))
 
 (defun nelisp-gpu-server-free (handle)
   "Free the resident GPU buffer HANDLE on the server."

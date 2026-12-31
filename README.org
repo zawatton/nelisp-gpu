@@ -132,3 +132,28 @@ make host && make run     # if you already have kernels/vadd.spv
 * Licence
 GPL-3.0-or-later, see [[file:LICENSE][LICENSE]].  The numbers in lisp/nv-abi/ come from the headers of
 NVIDIA/open-gpu-kernel-modules, which are under the MIT licence.
+
+* Drawing pictures
+
+=nelisp-gpu-frame= keeps a picture of packed ARGB32 pixels (straight alpha,
+bytes B G R A) on the GPU.  =nelisp-gpu-frame-render= turns a list of
+commands (clear, rectangle, coverage mask, linear and radial gradient,
+picture with offset, scale and alpha, one box blur pass) into one submission.
+Pixels reach Lisp only through =nelisp-gpu-frame-bytes=, which reads a
+mode 0600 file in shared memory; the server removes its directory at stop.
+
+#+begin_src emacs-lisp
+(require 'nelisp-gpu-frame)
+(nelisp-gpu-server-start)
+(let ((frame (nelisp-gpu-frame-create 800 600)))
+  (nelisp-gpu-frame-render frame '((clear #xffffffff)
+                                   (rect 10 10 100 50 #x80ff0000)))
+  (nelisp-gpu-frame-bytes frame))
+#+end_src
+
+Where the Lisp cannot receive binary process output (detected at start), the
+server answers with decimal lines.  Resident buffers, uploads, batches
+without outputs and file reads then work; operations which return floats or
+bytes over the pipe signal an error.
+
+=make frame-test NL_CANVAS_SRC=DIR= compares the drawing with nl-canvas.
