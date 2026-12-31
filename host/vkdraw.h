@@ -276,6 +276,25 @@ fail:
   return ok;
 }
 
+/* copy the resolved picture of a 4-sample colour image into a plain one */
+static int g_resolve_copy(GCur *c){
+  GImg *s=g_get_img(g_u32(c)), *d=g_get_img(g_u32(c));
+  uint32_t level=g_u32(c),face=g_u32(c),x=g_u32(c),y=g_u32(c),w=g_u32(c),h=g_u32(c);
+  G_NEED(!c->bad && c->at==c->n && s && d && s->kind!=1 && s->samples==4 && s->rimg
+         && d->kind!=1 && d->samples==1 && d->fmt==s->fmt
+         && g_rect_ok(d,level,face,x,y,w,h) && w && h && (uint64_t)x+w<=s->w && (uint64_t)y+h<=s->h,"resolve");
+  G_NEED(g_begin(),"begin");
+  VkImageCopy r={0};
+  r.srcSubresource=(VkImageSubresourceLayers){VK_IMAGE_ASPECT_COLOR_BIT,0,0,1};
+  r.dstSubresource=(VkImageSubresourceLayers){VK_IMAGE_ASPECT_COLOR_BIT,level,face,1};
+  r.srcOffset=(VkOffset3D){(int)x,(int)y,0}; r.dstOffset=r.srcOffset; r.extent=(VkExtent3D){w,h,1};
+  vkCmdCopyImage(gcmd,s->rimg,VK_IMAGE_LAYOUT_GENERAL,d->img,VK_IMAGE_LAYOUT_GENERAL,1,&r);
+  G_NEED(g_submit(),"submit");
+  return 1;
+fail:
+  return 0;
+}
+
 static int g_mipmap(GCur *c){
   GImg *g=g_get_img(g_u32(c));
   G_NEED(!c->bad && c->at==c->n && g && g->kind!=1 && g->samples==1,"mipmap");
@@ -740,6 +759,7 @@ fail: return 0;
 #define OP_PIPELINE_FREE 28
 #define OP_DRAW_BATCH 29
 #define OP_MS_COPY 30
+#define OP_IMAGE_RESOLVE 31
 
 /* u32 length; payload.  With the top bit of length set, the rest of it is the
  * length of a path and the payload is that file. */
@@ -785,6 +805,7 @@ static void handle_draw(uint32_t op){
         if(!--gpipe[h].refs){ vkDestroyPipeline(dev,gpipe[h].pipe,NULL); free(gpipe[h].key); gpipe[h].key=NULL; } } }
     else if(op==OP_DRAW_BATCH) ok=g_batch(&c);
     else if(op==OP_MS_COPY) ok=g_ms_copy(&c);
+    else if(op==OP_IMAGE_RESOLVE) ok=g_resolve_copy(&c);
   }
   free(p);
   wr_u32(ok?0:1); if(wants) wr_u32(ok?(uint32_t)handle:0);

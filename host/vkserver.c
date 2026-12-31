@@ -874,7 +874,7 @@ int main(int argc,char**argv){
     else if(op==OP_READ_RAW) handle_read(0);
     else if(op==OP_READ_FRAME) handle_read(1);
     else if(op==OP_TEXT_STATUS){ text_status=1; wr_u32(0); fflush(stdout); }
-    else if(op>=OP_IMAGE_CREATE && op<=OP_MS_COPY) handle_draw(op);
+    else if(op>=OP_IMAGE_CREATE && op<=OP_IMAGE_RESOLVE) handle_draw(op);
     else { fprintf(stderr,"vkserver: bad opcode %u\n",op); return 2; }
   }
   return 0;

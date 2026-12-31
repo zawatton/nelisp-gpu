@@ -287,6 +287,13 @@
         (nelisp-gpu-draw--call 25 (nelisp-gpu-draw--u 0 0 0 0 0 0 9) t))
       (draw-test-check "comparison sampler"
         (nelisp-gpu-draw-sampler :compare 'lequal))
+      (draw-test-refused "resolve from one sample"
+        (let ((a (nelisp-gpu-draw-image 4 4)) (b (nelisp-gpu-draw-image 4 4)))
+          (nelisp-gpu-draw-resolve a b 0 0 4 4)))
+      (draw-test-refused "resolve outside"
+        (let ((a (nelisp-gpu-draw-image 4 4 :samples 4))
+              (b (nelisp-gpu-draw-image 4 4)))
+          (nelisp-gpu-draw-resolve a b 2 0 4 4)))
       (draw-test-refused "unknown format"
         (nelisp-gpu-draw--call 20 (nelisp-gpu-draw--u 2 3 4 4 1 1 0)))
       (draw-test-refused "not SPIR-V"

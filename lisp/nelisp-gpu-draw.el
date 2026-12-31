@@ -166,6 +166,14 @@ devices give the 24 bits back unchanged."
   (nelisp-gpu-draw--call
    23 (nelisp-gpu-draw--u (nelisp-gpu-draw-image-handle image))))
 
+(defun nelisp-gpu-draw-resolve (source target x y w h &optional level face)
+  "Copy the resolved rectangle of the 4-sample SOURCE into TARGET.
+The rectangle of W by H at X, Y is the same in both."
+  (nelisp-gpu-draw--call
+   31 (nelisp-gpu-draw--u (nelisp-gpu-draw-image-handle source)
+                          (nelisp-gpu-draw-image-handle target)
+                          (or level 0) (or face 0) x y w h)))
+
 (defun nelisp-gpu-draw-free-image (image)
   (nelisp-gpu-draw--call
    24 (nelisp-gpu-draw--u (nelisp-gpu-draw-image-handle image))))
