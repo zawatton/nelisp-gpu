@@ -4,9 +4,9 @@
 
 (nelix-package
  :name "nelisp-gpu"
- :version "0.3.0"
+ :version "0.3.1"
  :class 'emacs-package
  :systems
- '((x86_64-linux :source (:type url :url "file://dist/nelisp-gpu-0.3.0.tar.gz" :sha256 "sha256-55682ed86b8484a2582d768ca29cb5265cacc241b3023f8adb7e7a26cafdd929") :dependencies nil :install (:type build :build-system emacs-package :pname "nelisp-gpu" :load-paths ("lisp") :extra-data-paths ("LICENSE" "host/vkserver.c" "host/vkquery.c" "host/vkfeatures.h" "host/vkdraw.h" "README.org") :features (nelisp-gpu-server)))))
+ '((x86_64-linux :source (:type url :url "file://dist/nelisp-gpu-0.3.1.tar.gz" :sha256 "sha256-343706e3185d3b8ed494d503aeaf07eb27b696f8d705855713f9cc601d13e3be") :dependencies nil :install (:type build :build-system emacs-package :pname "nelisp-gpu" :load-paths ("lisp") :extra-data-paths ("LICENSE" "host/vkserver.c" "host/vkquery.c" "host/vkfeatures.h" "host/vkdraw.h" "README.org") :features (nelisp-gpu-server)))))
 
 ;;; nelisp-gpu.el ends here
