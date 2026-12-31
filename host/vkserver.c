@@ -29,6 +29,9 @@
  *   OP_FREE=2: u32 handle;
  *   Response: u32 status.
  *
+ *   OP_READ_FRAME=12: as OP_READ_RAW with a path, and u32 stride; u32 flip
+ *      before the path bytes: the words are B G R A pixels in rows of STRIDE, written last row first
+ *      with flip=1.  Response: u32 status; u32 opaque (all alpha 255).
  *   OP_READ_RAW=10: u32 handle; u32 offset; u32 count (words); u32 pathlen;
  *                   char path[pathlen];
  *   Response: u32 status; and, only when pathlen is 0 and status is 0, the
@@ -117,6 +120,7 @@
 #define OP_RUN_REPEAT 9
 #define OP_READ_RAW 10
 #define OP_TEXT_STATUS 11
+#define OP_READ_FRAME 12
 
 static VkInstance inst;
 static VkPhysicalDevice pd;
@@ -534,16 +538,38 @@ static int write_private_file(const char *path, const void *data, size_t n){
   return ok;
 }
 
-static void handle_read_raw(void){
-  uint32_t h, off, n, plen;
+/* Copy N pixels of B G R A from SRC, rows of STRIDE pixels, the last row
+ * first with FLIP, and say in *OPAQUE whether every alpha byte is 255. */
+static const void *frame_copy(const void *src, uint32_t n, uint32_t stride,
+                              int flip, uint32_t *opaque){
+  static uint32_t *out=NULL; static size_t room=0;
+  const uint32_t *in=src; uint32_t all=0xffffffffu, rows=n/stride;
+  if(n>room){ free(out); out=malloc((size_t)n*4); room=out?n:0;
+    if(!out){ fprintf(stderr,"vkserver: out of memory\n"); exit(2); } }
+  for(uint32_t y=0;y<rows;y++){
+    const uint32_t *row=in+(size_t)(flip?rows-1-y:y)*stride;
+    uint32_t *to=out+(size_t)y*stride;
+    for(uint32_t x=0;x<stride;x++){ uint32_t p=row[x]; all&=p; to[x]=p; }
+  }
+  *opaque=(all>>24)==255;
+  return out;
+}
+
+static void handle_read(int frame){
+  uint32_t h, off, n, plen, stride=0, flip=0, opaque=0;
   if(!rd_u32(&h)||!rd_u32(&off)||!rd_u32(&n)||!rd_u32(&plen)) exit(0);
+  if(frame && (!rd_u32(&stride)||!rd_u32(&flip))) exit(0);
   if(plen>4095){ fprintf(stderr,"vkserver: bad path length %u\n",plen); exit(2); }
   char path[4096];
   if(plen && fread(path,1,plen,stdin)!=plen) exit(0);
   path[plen]=0;
   if(h>=(uint32_t)nres || !res[h].used || (uint64_t)off+n>res[h].size){
     fprintf(stderr,"vkserver: bad read of %u (%u+%u)\n",h,off,n);
-    wr_u32(1); fflush(stdout); return;
+    wr_u32(1); if(frame) wr_u32(0); fflush(stdout); return;
+  }
+  if(frame && (!plen || !n || !stride || n%stride)){
+    fprintf(stderr,"vkserver: bad frame of %u rows of %u\n",n,stride);
+    wr_u32(1); wr_u32(0); fflush(stdout); return;
   }
   void *p=NULL;
   if(n){
@@ -569,7 +595,11 @@ static void handle_read_raw(void){
     VK_CHECK(vkWaitForFences(dev,1,&fence,VK_TRUE,(uint64_t)6e10));
     VK_CHECK(vkMapMemory(dev,rb_mem,0,(VkDeviceSize)n*4,0,&p));
   }
-  if(plen) wr_u32(write_private_file(path,p,(size_t)n*4)?0:1);
+  if(frame){
+    const void *out=frame_copy(p,n,stride,flip!=0,&opaque);
+    wr_u32(write_private_file(path,out,(size_t)n*4)?0:1); wr_u32(opaque);
+  }
+  else if(plen) wr_u32(write_private_file(path,p,(size_t)n*4)?0:1);
   else { wr_u32(0); if(n) fwrite(p,4,n,stdout); }
   if(n) vkUnmapMemory(dev,rb_mem);
   fflush(stdout);
@@ -841,7 +871,8 @@ int main(int argc,char**argv){
     else if(op==OP_WRITE_RESIDENT) handle_write_resident();
     else if(op==OP_UPLOAD_FILE) handle_upload_file();
     else if(op==OP_RUN_REPEAT) handle_run_repeat();
-    else if(op==OP_READ_RAW) handle_read_raw();
+    else if(op==OP_READ_RAW) handle_read(0);
+    else if(op==OP_READ_FRAME) handle_read(1);
     else if(op==OP_TEXT_STATUS){ text_status=1; wr_u32(0); fflush(stdout); }
     else if(op>=OP_IMAGE_CREATE && op<=OP_MS_COPY) handle_draw(op);
     else { fprintf(stderr,"vkserver: bad opcode %u\n",op); return 2; }

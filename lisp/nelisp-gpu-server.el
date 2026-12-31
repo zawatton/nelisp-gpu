@@ -29,6 +29,7 @@
 (defconst nelisp-gpu--op-write-resident 7)
 (defconst nelisp-gpu--op-upload-file 8)
 (defconst nelisp-gpu--op-read-raw 10)
+(defconst nelisp-gpu--op-read-frame 12)
 (defconst nelisp-gpu--op-text-status 11)
 
 (defvar nelisp-gpu-server-bin "host/vkserver"
@@ -264,6 +265,31 @@ is removed when the server stops."
       (set-buffer-multibyte nil)
       (insert-file-contents-literally path)
       (buffer-string))))
+
+(defun nelisp-gpu-server-read-frame (handle offset count stride &optional flip)
+  "Read COUNT pixels of B G R A from word OFFSET of buffer HANDLE.
+They are rows of STRIDE pixels; with FLIP the last row comes first.  Return
+\(BYTES . OPAQUE), OPAQUE non-nil when every alpha byte is 255: the server
+turns the rows and looks at alpha, and BYTES is one new string."
+  (let* ((path (nelisp-gpu-server-shm-file "read"))
+         (name (encode-coding-string (expand-file-name path) 'utf-8 t))
+         (reply (nelisp-gpu--server-xfer
+                 (concat (nelisp-gpu--u32-bytes nelisp-gpu--op-read-frame)
+                         (nelisp-gpu--u32-bytes handle)
+                         (nelisp-gpu--u32-bytes offset)
+                         (nelisp-gpu--u32-bytes count)
+                         (nelisp-gpu--u32-bytes (length name))
+                         (nelisp-gpu--u32-bytes stride)
+                         (nelisp-gpu--u32-bytes (if flip 1 0))
+                         name)
+                 8)))
+    (unless (zerop (nelisp-gpu--u32-at reply 0))
+      (error "vkserver read-frame error"))
+    (cons (with-temp-buffer
+            (set-buffer-multibyte nil)
+            (insert-file-contents-literally path)
+            (buffer-string))
+          (= 1 (nelisp-gpu--u32-at reply 4)))))
 
 (defun nelisp-gpu-server-upload (vec)
   "Upload float VEC to a persistent GPU buffer; return its integer handle."

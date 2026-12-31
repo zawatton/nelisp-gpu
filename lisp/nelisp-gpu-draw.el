@@ -112,6 +112,17 @@ With ARGB the words are ARGB32 (bytes B G R A), ready for display."
        (or height (max 1 (ash (nelisp-gpu-draw-image-height image) (- level))))
        buffer offset (if argb 1 0))))
 
+(defun nelisp-gpu-draw--readback-buffer (words)
+  "The resident buffer for reading back, of at least WORDS words."
+  (unless (and (eq (car nelisp-gpu-draw--readback) nelisp-gpu--server-proc)
+               (>= (cadr nelisp-gpu-draw--readback) words))
+    (when (eq (car nelisp-gpu-draw--readback) nelisp-gpu--server-proc)
+      (nelisp-gpu-server-free (cddr nelisp-gpu-draw--readback)))
+    (setq nelisp-gpu-draw--readback
+          (cons nelisp-gpu--server-proc
+                (cons words (nelisp-gpu-server-alloc words)))))
+  (cddr nelisp-gpu-draw--readback))
+
 (cl-defun nelisp-gpu-draw-read (image &key (x 0) (y 0) width height argb
                                       (level 0) (face 0))
   "Return the bytes of a rectangle of IMAGE, rows from the top."
@@ -121,17 +132,21 @@ With ARGB the words are ARGB32 (bytes B G R A), ready for display."
          (words (* w h (if (and (= 1 (nelisp-gpu-draw-image-format image))
                                 (not argb))
                            4 1))))
-    (unless (and (eq (car nelisp-gpu-draw--readback) nelisp-gpu--server-proc)
-                 (>= (cadr nelisp-gpu-draw--readback) words))
-      (when (eq (car nelisp-gpu-draw--readback) nelisp-gpu--server-proc)
-        (nelisp-gpu-server-free (cddr nelisp-gpu-draw--readback)))
-      (setq nelisp-gpu-draw--readback
-            (cons nelisp-gpu--server-proc
-                  (cons words (nelisp-gpu-server-alloc words)))))
-    (let ((buffer (cddr nelisp-gpu-draw--readback)))
+    (let ((buffer (nelisp-gpu-draw--readback-buffer words)))
       (nelisp-gpu-draw-copy image buffer :x x :y y :width w :height h
                             :argb argb :level level :face face)
       (nelisp-gpu-server-read-file buffer 0 words))))
+
+(cl-defun nelisp-gpu-draw-read-frame (image &key flip)
+  "Level 0 of IMAGE as B G R A bytes, see `nelisp-gpu-server-read-frame'.
+Return (BYTES . OPAQUE); with FLIP the bottom row comes first in IMAGE."
+  (unless (nelisp-gpu-server-up-p) (nelisp-gpu-server-start))
+  (let* ((w (nelisp-gpu-draw-image-width image))
+         (h (nelisp-gpu-draw-image-height image))
+         (buffer (nelisp-gpu-draw--readback-buffer (* w h))))
+    (nelisp-gpu-draw-copy image buffer :x 0 :y 0 :width w :height h :argb t
+                          :level 0 :face 0)
+    (nelisp-gpu-server-read-frame buffer 0 (* w h) w flip)))
 
 (cl-defun nelisp-gpu-draw-ms-copy (color depth buffer &key write)
   "Move every sample of the 4-sample images COLOR and DEPTH.
