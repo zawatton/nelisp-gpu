@@ -157,3 +157,28 @@ without outputs and file reads then work; operations which return floats or
 bytes over the pipe signal an error.
 
 =make frame-test NL_CANVAS_SRC=DIR= compares the drawing with nl-canvas.
+
+* Drawing triangles
+
+The server also has a Vulkan graphics pipeline, meant as the ground for WebGL
+on the GPU.  =lisp/nelisp-gpu-draw.el= is the Lisp side; the protocol (opcodes
+20 to 29) is described at the top of =host/vkserver.c=.
+
+- Images: RGBA8 or RGBA32F colour targets and textures (mip levels, cube
+  faces), depth and stencil targets, 1 or 4 samples with resolve.
+- =nelisp-gpu-draw-image=, =-write=, =-copy=, =-read= (rows from the top,
+  optionally ARGB32), =-mipmap=, =-sampler=, =-pipeline=, =-batch= and the
+  matching =free= functions.
+- =nelisp-gpu-draw-batch= sends all draws of one target in one request and one
+  submission.  Vertex and index data are resident buffers; index values and
+  vertex ranges are checked before drawing.
+- Shader modules are SPIR-V strings (=nelisp-gpu-spirv-assemble= builds small
+  ones).  Vertex shaders write depth in 0..1 and clip space +y is up.
+
+Limits: graphics memory at most 1 GiB; uniform block at most 16384 bytes; a
+submission which takes longer than 10 seconds disables drawing until the
+server restarts.  Modules are checked for structure and interface only, so a
+semantically invalid module may still crash or stall the driver.
+
+=make draw-test= runs the tests; =emacs -Q --batch -l test/draw-bench.el= the
+timings.

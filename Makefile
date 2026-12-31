@@ -71,7 +71,7 @@ host/vkrun: host/vkrun.c host/vkfeatures.h
 # The persistent server `nelisp-gpu-server.el' talks to.  It had no rule here,
 # so a fresh checkout could not build the binary that every resident-weight
 # path depends on.
-host/vkserver: host/vkserver.c host/vkfeatures.h
+host/vkserver: host/vkserver.c host/vkfeatures.h host/vkdraw.h
 	$(CC) -O2 host/vkserver.c -lvulkan -o $@
 
 server: host/vkserver host/vkquery
@@ -102,6 +102,10 @@ chunk-linear: host/vkserver
 # Compile every DSL kernel and validate it; fails if any is invalid or none
 # was checked.  The binaries are left in SPIRV_OUT.
 # NL_CANVAS_SRC names the src directory of nl-canvas, the CPU reference.
+.PHONY: draw-test
+draw-test: host/vkserver
+	$(EMACS) -Q --batch -l test/draw-test.el
+
 .PHONY: frame-test
 frame-test: host/vkserver
 	NL_CANVAS_SRC='$(NL_CANVAS_SRC)' $(EMACS) -Q --batch -L lisp -l test/frame-test.el
@@ -121,7 +125,7 @@ clean:
 
 # The same server built beside the shared one, for barrier-free dispatch pairs
 # and timestamps (NELISP_GPU_TIMESTAMPS=1).
-host/vkserver-decode: host/vkserver.c host/vkfeatures.h
+host/vkserver-decode: host/vkserver.c host/vkfeatures.h host/vkdraw.h
 	$(CC) -O2 host/vkserver.c -lvulkan -o $@
 
 # User-space NVIDIA driver, read-only queries.  NELISP is the NeLisp

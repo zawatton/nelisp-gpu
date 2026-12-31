@@ -229,5 +229,32 @@ Interface matches host/vkcompute: set 0 bindings 0/1/2 storage buffers
   "Emit the Phi-accumulator matmul SPIR-V to PATH."
   (nelisp-gpu-spirv--write (nelisp-gpu-spirv-matmul-phi-words) path))
 
+;; ---- symbolic assembler ------------------------------------------------
+
+(defun nelisp-gpu-spirv-assemble (instructions)
+  "Assemble INSTRUCTIONS into a SPIR-V module, returned as a unibyte string.
+Each instruction is (OPCODE OPERAND...).  A symbol stands for a result id,
+numbered in order of first use; an integer is a literal word; a string is a
+literal string."
+  (let ((ids (make-hash-table :test 'eq)) (next 1) words)
+    (dolist (ins instructions)
+      (let (ops)
+        (dolist (x (cdr ins))
+          (cond ((stringp x)
+                 (dolist (w (nelisp-gpu-spirv--string-words x)) (push w ops)))
+                ((integerp x) (push x ops))
+                (t (unless (gethash x ids)
+                     (puthash x next ids)
+                     (setq next (1+ next)))
+                   (push (gethash x ids) ops))))
+        (push (logior (ash (1+ (length ops)) 16) (car ins)) words)
+        (dolist (w (nreverse ops)) (push w words))))
+    (mapconcat (lambda (w)
+                 (unibyte-string (logand w 255) (logand (ash w -8) 255)
+                                 (logand (ash w -16) 255)
+                                 (logand (ash w -24) 255)))
+               (append (list #x07230203 #x00010000 0 next 0) (nreverse words))
+               "")))
+
 (provide 'nelisp-gpu-spirv)
 ;;; nelisp-gpu-spirv.el ends here

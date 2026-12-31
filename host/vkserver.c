@@ -48,6 +48,38 @@
  *   to a file -- so shipping a 27 GB model through stdin costs hours that have
  *   nothing to do with the GPU.  Here the caller sends a path and the server
  *   reads the region straight into mapped device memory.
+ *
+ *   Drawing (opcodes 20..29).  Each is u32 OPCODE; u32 length; payload of
+ *   u32/f32 words (blobs padded to 4 bytes).  With the top bit of length set
+ *   the other bits are a path length and the payload is read from that file.
+ *   Response: u32 status; creating requests add u32 handle (0 on failure).
+ *   A refusal is status 1; the reason goes to stderr.
+ *   20 IMAGE_CREATE: kind(0 colour target,1 depth+stencil,2 texture)
+ *      format(0 RGBA8,1 RGBA32F) w h levels samples(1|4) cube.  Cleared to 0
+ *      (depth 1).  A 4-sample colour image is resolved after every batch.
+ *   21 IMAGE_WRITE: handle level face x y w h nbytes pixels (top row first).
+ *   22 IMAGE_COPY: handle level face x y w h resident word_offset argb:
+ *      copies the rectangle into a resident buffer (read it with OP_READ_RAW).
+ *      argb=1 converts to B G R A bytes, one word per pixel.
+ *   23 IMAGE_MIPMAP: handle.   24 IMAGE_FREE: handle.
+ *   25 SAMPLER_CREATE: min mag (0 nearest,1 linear) mip(0 none,1 nearest,
+ *      2 linear) wrapS wrapT wrapR (0 repeat,1 clamp,2 mirrored).
+ *   26 SAMPLER_FREE: handle.
+ *   27 PIPELINE_CREATE: see g_pipeline_new in vkdraw.h.  Equal payloads give
+ *      the same handle, counted.   28 PIPELINE_FREE: handle.
+ *   29 DRAW_BATCH: color level face depth(or ~0) clearbits(1|2|4) rgba[4]
+ *      depth stencil rx ry rw rh ndraws; per draw:
+ *        pipeline vx vy vw vh zmin zmax sx sy sw sh blend[4] sref_front
+ *        sref_back line_width push[4] nvb {resident byte_offset}
+ *        index_type(0,1=u16,2=u32) [resident byte_offset] ubytes uniform
+ *        ntex {unit image sampler} first count instances
+ *   Viewport and scissor use pixel coordinates with the origin at the top
+ *   left; clip space +y is up (as in OpenGL), depth is 0..1.  Shader
+ *   interface: vec4 inputs at locations 0..15, one uniform block at set 0
+ *   binding 0 (up to 16384 bytes), combined image samplers at bindings 1..16,
+ *   colour at location 0, a push constant vec4 at offset 0.  The modules are
+ *   checked for structure and interface, not validated: give only modules
+ *   from a trusted compiler.
  */
 #define _FILE_OFFSET_BITS 64
 #include <sys/types.h>
@@ -159,7 +191,8 @@ static void make_buffer_ex(uint32_t nfloats, VkBuffer *buf, VkDeviceMemory *mem,
   VkDeviceSize bs=(VkDeviceSize)nfloats*4; if(bs==0)bs=4;
   VkBufferCreateInfo bi={VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO}; bi.size=bs;
   bi.usage=VK_BUFFER_USAGE_STORAGE_BUFFER_BIT|VK_BUFFER_USAGE_TRANSFER_DST_BIT
-          |VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+          |VK_BUFFER_USAGE_TRANSFER_SRC_BIT|VK_BUFFER_USAGE_VERTEX_BUFFER_BIT
+          |VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
   bi.sharingMode=VK_SHARING_MODE_EXCLUSIVE;
   VK_CHECK(vkCreateBuffer(dev,&bi,NULL,buf));
   VkMemoryRequirements r; vkGetBufferMemoryRequirements(dev,*buf,&r);
@@ -260,9 +293,14 @@ static void init_vulkan(void){
   uint32_t nq=0; vkGetPhysicalDeviceQueueFamilyProperties(pd,&nq,NULL);
   VkQueueFamilyProperties *qf=malloc(nq*sizeof(*qf)); vkGetPhysicalDeviceQueueFamilyProperties(pd,&nq,qf);
   cq=0; for(uint32_t i=0;i<nq;i++) if(qf[i].queueFlags&VK_QUEUE_COMPUTE_BIT){cq=i;break;}
+  /* One queue serves both; prefer a family which can also draw. */
+  for(uint32_t i=0;i<nq;i++) if((qf[i].queueFlags&(VK_QUEUE_COMPUTE_BIT|VK_QUEUE_GRAPHICS_BIT))
+      ==(VK_QUEUE_COMPUTE_BIT|VK_QUEUE_GRAPHICS_BIT)){cq=i;break;}
   float prio=1; VkDeviceQueueCreateInfo qci={VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
   qci.queueFamilyIndex=cq; qci.queueCount=1; qci.pQueuePriorities=&prio;
   VkDeviceCreateInfo dci={VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO}; dci.queueCreateInfoCount=1; dci.pQueueCreateInfos=&qci;
+  VkPhysicalDeviceFeatures have, want={0}; vkGetPhysicalDeviceFeatures(pd,&have);
+  want.wideLines=have.wideLines; dci.pEnabledFeatures=&want;
   VK_CHECK(vkx_create_device(pd,&dci,&dev,&has_dot)); vkGetDeviceQueue(dev,cq,0,&queue);
   VkCommandPoolCreateInfo ci={VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
   ci.queueFamilyIndex=cq; ci.flags=VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
@@ -774,6 +812,8 @@ static void handle_free_compiled(void){
   wr_u32(0); fflush(stdout);
 }
 
+#include "vkdraw.h"
+
 int main(int argc,char**argv){
   if(argc<2){fprintf(stderr,"usage: %s KERNEL_DIR\n",argv[0]);return 1;}
   kdir=argv[1];
@@ -793,6 +833,7 @@ int main(int argc,char**argv){
     else if(op==OP_RUN_REPEAT) handle_run_repeat();
     else if(op==OP_READ_RAW) handle_read_raw();
     else if(op==OP_TEXT_STATUS){ text_status=1; wr_u32(0); fflush(stdout); }
+    else if(op>=OP_IMAGE_CREATE && op<=OP_DRAW_BATCH) handle_draw(op);
     else { fprintf(stderr,"vkserver: bad opcode %u\n",op); return 2; }
   }
   return 0;

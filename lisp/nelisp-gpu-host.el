@@ -26,7 +26,7 @@ The name changes when a source changes, so an upgrade never runs an old
 program."
   (let ((base (getenv "XDG_CACHE_HOME"))
         (text ""))
-    (dolist (file '("vkserver.c" "vkfeatures.h" "vkquery.c"))
+    (dolist (file '("vkserver.c" "vkfeatures.h" "vkdraw.h" "vkquery.c"))
       (let ((path (expand-file-name file nelisp-gpu-host--source-directory)))
         (when (file-exists-p path)
           (setq text (concat text (with-temp-buffer
