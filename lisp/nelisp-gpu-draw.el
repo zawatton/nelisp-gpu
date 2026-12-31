@@ -177,17 +177,26 @@ devices give the 24 bits back unchanged."
 
 (cl-defun nelisp-gpu-draw-sampler (&key (min 'nearest) (mag 'nearest) (mip 'none)
                                         (wrap-s 'repeat) (wrap-t 'repeat)
-                                        (wrap-r 'repeat))
-  "Create a sampler and return its handle."
+                                        (wrap-r 'repeat) compare)
+  "Create a sampler and return its handle.
+COMPARE, for a depth image, is one of `nelisp-gpu-draw--functions' and needs a
+server that takes comparison samplers."
   (let ((filters '(nearest linear)) (wraps '(repeat clamp mirror)))
     (nelisp-gpu-draw--call
-     25 (nelisp-gpu-draw--u
+     25 (concat
+       (nelisp-gpu-draw--u
          (nelisp-gpu-draw--index min filters)
          (nelisp-gpu-draw--index mag filters)
          (nelisp-gpu-draw--index mip '(none nearest linear))
          (nelisp-gpu-draw--index wrap-s wraps)
          (nelisp-gpu-draw--index wrap-t wraps)
          (nelisp-gpu-draw--index wrap-r wraps))
+       (if compare
+           (nelisp-gpu-draw--u
+            (1+ (nelisp-gpu-draw--index compare
+                                        '(never less equal lequal greater
+                                          notequal gequal always))))
+         ""))
      t)))
 
 (defun nelisp-gpu-draw-free-sampler (sampler)

@@ -164,6 +164,8 @@ static int g_image_new(uint32_t kind,uint32_t fmt,uint32_t w,uint32_t h,uint32_t
   VkImageUsageFlags use=VK_IMAGE_USAGE_TRANSFER_SRC_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT
     |(kind==1?VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT:VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
   VkImageUsageFlags single=use|(kind==1?0:VK_IMAGE_USAGE_SAMPLED_BIT);
+  if(kind==1 && samples==1){ VkFormatProperties fp; vkGetPhysicalDeviceFormatProperties(pd,gdsfmt,&fp);
+    if(fp.optimalTilingFeatures&VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) single|=VK_IMAGE_USAGE_SAMPLED_BIT; }
   VkSampleCountFlags sampled=kind==1?glim.sampledImageDepthSampleCounts&glim.sampledImageStencilSampleCounts
     :glim.sampledImageColorSampleCounts;
   if(samples==4 && (sampled&VK_SAMPLE_COUNT_4_BIT)) use|=VK_IMAGE_USAGE_SAMPLED_BIT;
@@ -171,6 +173,11 @@ static int g_image_new(uint32_t kind,uint32_t fmt,uint32_t w,uint32_t h,uint32_t
   if(samples==4 && kind!=1 && !g_image(vf,w,h,1,1,1,single,0,&g->rimg,&g->rmem,&g->bytes)) goto fail;
   if(kind!=1){ g->view=g_view(g,g->rimg?g->rimg:g->img,cube?VK_IMAGE_VIEW_TYPE_CUBE:VK_IMAGE_VIEW_TYPE_2D,
                               0,levels,0,g->layers); G_NEED(g->view,"image view"); }
+  else if(single&VK_IMAGE_USAGE_SAMPLED_BIT){ /* sampled depth: the view has no stencil */
+    VkImageViewCreateInfo v={VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
+    v.image=g->img; v.viewType=VK_IMAGE_VIEW_TYPE_2D; v.format=gdsfmt;
+    v.subresourceRange=(VkImageSubresourceRange){VK_IMAGE_ASPECT_DEPTH_BIT,0,levels,0,1};
+    G_TRY(vkCreateImageView(dev,&v,NULL,&g->view)); }
   G_NEED(g_begin(),"begin");
   g_init_layout(g->img,g,levels); if(g->rimg) g_init_layout(g->rimg,g,1);
   G_NEED(g_submit(),"submit");
@@ -290,15 +297,18 @@ fail: return 0;
 
 /* min mag mip(0 none,1 nearest,2 linear) wrapS wrapT wrapR(0 repeat,1 clamp,2 mirror) */
 static int g_sampler_new(GCur *c){
-  uint32_t v[6]; for(int k=0;k<6;k++) v[k]=g_u32(c);
+  /* an optional seventh word: 0, or 1 + VkCompareOp of a depth comparison */
+  uint32_t v[7]={0}; for(int k=0;k<6;k++) v[k]=g_u32(c);
+  if(c->at<c->n) v[6]=g_u32(c);
   int i=0; while(i<G_MAXSMP && gsmp[i].used) i++;
-  if(c->bad||c->at!=c->n||i==G_MAXSMP||v[0]>1||v[1]>1||v[2]>2||v[3]>2||v[4]>2||v[5]>2) return -1;
+  if(c->bad||c->at!=c->n||i==G_MAXSMP||v[0]>1||v[1]>1||v[2]>2||v[3]>2||v[4]>2||v[5]>2||v[6]>8) return -1;
   static const VkSamplerAddressMode am[3]={VK_SAMPLER_ADDRESS_MODE_REPEAT,
     VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT};
   VkSamplerCreateInfo s={VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
   s.minFilter=(VkFilter)v[0]; s.magFilter=(VkFilter)v[1];
   s.mipmapMode=v[2]==2?VK_SAMPLER_MIPMAP_MODE_LINEAR:VK_SAMPLER_MIPMAP_MODE_NEAREST;
   s.maxLod=v[2]?14.0f:0.25f; s.addressModeU=am[v[3]]; s.addressModeV=am[v[4]]; s.addressModeW=am[v[5]];
+  if(v[6]){ s.compareEnable=VK_TRUE; s.compareOp=(VkCompareOp)(v[6]-1); }
   if(vkCreateSampler(dev,&s,NULL,&gsmp[i].s)!=VK_SUCCESS) return -1;
   gsmp[i].used=1; gsmp[i].linear=v[0]||v[1]||v[2]==2; return i;
 }
@@ -519,7 +529,7 @@ static int g_parse_draw(GCur *c,GDraw *d,uint32_t color,int depth,uint32_t sampl
   for(int k=0;k<G_UNITS;k++) d->tex[k]=d->smp[k]=G_NONE;
   for(uint32_t i=0;i<nt;i++){ uint32_t u=g_u32(c),t=g_u32(c),s=g_u32(c);
     G_NEED(!c->bad && u<G_UNITS && d->tex[u]==G_NONE && g_get_img(t) && s<G_MAXSMP && gsmp[s].used,"texture");
-    GImg *g=&gimg[t]; G_NEED(g->kind!=1,"depth texture");
+    GImg *g=&gimg[t]; G_NEED(g->kind!=1||g->view,"depth texture");
     G_NEED(!p->unit[u] || (p->unit[u]==2)==g->cube,"texture type differs from shader");
     if(g->fmt==1 && gsmp[s].linear){ VkFormatProperties fp; vkGetPhysicalDeviceFormatProperties(pd,g_cfmt(1),&fp);
       G_NEED(fp.optimalTilingFeatures&VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT,"no linear float"); }
@@ -593,6 +603,7 @@ static int g_batch(GCur *c){
   size_t align=glim.minUniformBufferOffsetAlignment?glim.minUniformBufferOffsetAlignment:1, ubn=0;
   for(uint32_t i=0;i<nd;i++){
     G_NEED(g_parse_draw(c,&d[i],ci->fmt,di!=NULL,ci->samples),"draw");
+    for(int u=0;u<G_UNITS;u++) G_NEED(dh==G_NONE || d[i].tex[u]!=dh,"depth target sampled");
     for(int k=0;k<G_UNITS;k++) G_NEED(d[i].tex[k]!=ch,"target bound as texture");
     ubn+=(d[i].ubytes+align-1)/align*align;
   }

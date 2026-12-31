@@ -283,6 +283,10 @@
         (nelisp-gpu-draw-image 4 4 :format 'srgba8))
       (draw-test-refused "sRGB depth"
         (nelisp-gpu-draw-image 4 4 :kind 'depth :format 'srgba8))
+      (draw-test-refused "bad comparison"
+        (nelisp-gpu-draw--call 25 (nelisp-gpu-draw--u 0 0 0 0 0 0 9) t))
+      (draw-test-check "comparison sampler"
+        (nelisp-gpu-draw-sampler :compare 'lequal))
       (draw-test-refused "unknown format"
         (nelisp-gpu-draw--call 20 (nelisp-gpu-draw--u 2 3 4 4 1 1 0)))
       (draw-test-refused "not SPIR-V"
