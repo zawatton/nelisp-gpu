@@ -28,11 +28,31 @@
 
 (defun nelisp-gpu-draw--u (&rest ns)
   "Encode the integers NS as little-endian words."
-  (mapconcat (lambda (n) (nelisp-gpu--u32-bytes (logand n #xffffffff))) ns ""))
+  ;; A batch calls this some ten times per draw: fill one string.
+  (let ((s (make-string (* 4 (length ns)) 0))
+        (i 0))
+    (while ns
+      (let ((n (car ns)))
+        (aset s i (logand n 255))
+        (aset s (+ i 1) (logand (ash n -8) 255))
+        (aset s (+ i 2) (logand (ash n -16) 255))
+        (aset s (+ i 3) (logand (ash n -24) 255)))
+      (setq ns (cdr ns) i (+ i 4)))
+    s))
+
+(defvar nelisp-gpu-draw--floats (make-hash-table :test 'equal)
+  "List of numbers to its encoding; draws repeat the same few.")
 
 (defun nelisp-gpu-draw--f (&rest xs)
   "Encode the numbers XS as 32-bit floats."
-  (nelisp-gpu--floats-bytes (list (apply #'vector (mapcar #'float xs)))))
+  (or (gethash xs nelisp-gpu-draw--floats)
+      (progn
+        (when (> (hash-table-count nelisp-gpu-draw--floats) 4096)
+          (clrhash nelisp-gpu-draw--floats))
+        (puthash (copy-sequence xs)
+                 (nelisp-gpu--floats-bytes
+                  (list (apply #'vector (mapcar #'float xs))))
+                 nelisp-gpu-draw--floats))))
 
 (defun nelisp-gpu-draw--blob (bytes)
   (concat bytes (make-string (% (- 4 (% (length bytes) 4)) 4) 0)))
@@ -309,9 +329,10 @@ ATTRIBUTES a list of (LOCATION BINDING FORMAT OFFSET)."
           p))))
 
 (cl-defun nelisp-gpu-draw-batch (target draws &key depth (level 0) (face 0)
-                                        clear-color clear-depth clear-stencil
+                                        clear-color clear-depth clear-stencil no-flip
                                         rect (color-mask 15) (stencil-mask 255))
   "Run DRAWS on the image TARGET in one submission.
+With NO-FLIP the viewport is not flipped (clip space -y is up).
 Without the CLEAR arguments the previous contents are kept.  They clear RECT,
 \(X Y W H), by default the whole level; CLEAR-COLOR is (R G B A).  COLOR-MASK
 and STENCIL-MASK restrict the clearing.  Each of DRAWS is a plist of
@@ -327,7 +348,8 @@ SAMPLER)...) :viewport :depth-range :scissor :blend-color :stencil-ref
          (mask-stencil (and clear-stencil (/= stencil-mask 255)))
          (bits (logior (if (and clear-color (not mask-color)) 1 0)
                        (if clear-depth 2 0)
-                       (if (and clear-stencil (not mask-stencil)) 4 0)))
+                       (if (and clear-stencil (not mask-stencil)) 4 0)
+                       (if no-flip 8 0)))
          (masked
           (and (or mask-color mask-stencil)
                (list :pipeline (nelisp-gpu-draw--clear-pipeline

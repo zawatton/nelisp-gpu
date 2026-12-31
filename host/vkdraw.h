@@ -212,11 +212,16 @@ fail:
 static int g_image_write(GCur *c){
   uint32_t ih=g_u32(c),level=g_u32(c),face=g_u32(c),x=g_u32(c),y=g_u32(c),w=g_u32(c),h=g_u32(c),n=g_u32(c);
   const uint8_t *px=g_blob(c,n); GImg *g=g_get_img(ih);
-  G_NEED(!c->bad && c->at==c->n && g && g->kind!=1 && g->samples==1 && g_rect_ok(g,level,face,x,y,w,h),"image write");
-  G_NEED((uint64_t)w*h*(g->fmt?16:4)==n,"image write size");
+  /* A depth+stencil image takes face 0 (depth, one 24 bit word per pixel) or
+   * face 1 (stencil, one byte per pixel). */
+  int ds=g && g->kind==1;
+  G_NEED(!c->bad && c->at==c->n && g && g->samples==1 && g_rect_ok(g,level,ds?0:face,x,y,w,h)
+         && (!ds || (face<=1 && gdsfmt==VK_FORMAT_D24_UNORM_S8_UINT)),"image write");
+  G_NEED((uint64_t)w*h*(ds?(face?1:4):g->fmt?16:4)==n,"image write size");
   void *p=g_stage(n); G_NEED(p,"staging"); memcpy(p,px,n); vkUnmapMemory(dev,gubmem);
   G_NEED(g_begin(),"begin");
   VkBufferImageCopy r={0}; r.imageSubresource=(VkImageSubresourceLayers){VK_IMAGE_ASPECT_COLOR_BIT,level,face,1};
+  if(ds) r.imageSubresource=(VkImageSubresourceLayers){face?VK_IMAGE_ASPECT_STENCIL_BIT:VK_IMAGE_ASPECT_DEPTH_BIT,0,0,1};
   r.imageOffset=(VkOffset3D){(int)x,(int)y,0}; r.imageExtent=(VkExtent3D){w,h,1};
   vkCmdCopyBufferToImage(gcmd,gub,g->img,VK_IMAGE_LAYOUT_GENERAL,1,&r);
   return g_submit();
@@ -229,17 +234,22 @@ static int g_image_copy(GCur *c){
   uint32_t ih=g_u32(c),level=g_u32(c),face=g_u32(c),x=g_u32(c),y=g_u32(c),w=g_u32(c),h=g_u32(c),
     dst=g_u32(c),off=g_u32(c),argb=g_u32(c);
   GImg *g=g_get_img(ih);
-  G_NEED(!c->bad && c->at==c->n && g && g->kind!=1 && argb<=1 && g_rect_ok(g,level,face,x,y,w,h),"image copy");
-  uint64_t words=(uint64_t)w*h*(g->fmt&&!argb?4:1);
+  /* argb 2 copies the depth (24 bit words) and 3 the stencil (bytes) of a
+   * one-sample depth+stencil image. */
+  int ds=argb>=2;
+  G_NEED(!c->bad && c->at==c->n && g && argb<=3 && (g->kind==1)==ds && g_rect_ok(g,level,face,x,y,w,h)
+         && (!ds || (g->samples==1 && gdsfmt==VK_FORMAT_D24_UNORM_S8_UINT)),"image copy");
+  uint64_t words=argb==3?((uint64_t)w*h+3)/4:(uint64_t)w*h*(g->fmt&&!argb?4:1);
   G_NEED(dst<(uint32_t)nres && res[dst].used && (uint64_t)off+words<=res[dst].size,"copy destination");
   VkImage src=g->rimg?g->rimg:g->img;
-  if(argb) G_NEED(g_image(VK_FORMAT_B8G8R8A8_UNORM,w,h,1,1,1,
+  if(argb==1) G_NEED(g_image(VK_FORMAT_B8G8R8A8_UNORM,w,h,1,1,1,
                  VK_IMAGE_USAGE_TRANSFER_SRC_BIT|VK_IMAGE_USAGE_TRANSFER_DST_BIT,0,&tmp,&tmem,&tb),"temporary");
   G_NEED(g_begin(),"begin");
   VkBufferImageCopy r={0}; r.bufferOffset=(VkDeviceSize)off*4;
   r.imageSubresource=(VkImageSubresourceLayers){VK_IMAGE_ASPECT_COLOR_BIT,level,face,1};
   r.imageOffset=(VkOffset3D){(int)x,(int)y,0}; r.imageExtent=(VkExtent3D){w,h,1};
-  if(argb){
+  if(ds) r.imageSubresource.aspectMask=argb==2?VK_IMAGE_ASPECT_DEPTH_BIT:VK_IMAGE_ASPECT_STENCIL_BIT;
+  if(argb==1){
     GImg t={0}; t.layers=1; g_init_layout(tmp,&t,1); g_barrier(gcmd);
     VkImageBlit b={0}; b.srcSubresource=r.imageSubresource;
     b.dstSubresource=(VkImageSubresourceLayers){VK_IMAGE_ASPECT_COLOR_BIT,0,0,1};
@@ -570,6 +580,9 @@ static int g_batch(GCur *c){
   G_NEED(!c->bad && ci && ci->kind!=1 && level<ci->levels && face<ci->layers,"colour target");
   uint32_t w=ci->w>>level?ci->w>>level:1, h=ci->h>>level?ci->h>>level:1;
   G_NEED(dh==G_NONE || (di && di->kind==1 && di->w>=w && di->h>=h && di->samples==ci->samples),"depth target");
+  /* Bit 8: the viewport is not flipped, so row 0 of the target is at the
+   * bottom of clip space; the pipelines must then exchange the front face. */
+  int noflip=(bits&8)!=0; bits&=~8u;
   G_NEED(bits<=7 && (di || !(bits&6)) && cd>=0 && cd<=1 && cs<=255,"clear");
   G_NEED(!bits || (rw && rh && rx<=w && rw<=w-rx && ry<=h && rh<=h-ry),"clear rectangle");
   G_NEED(nd<=G_MAXDRAW,"too many draws");
@@ -632,6 +645,7 @@ static int g_batch(GCur *c){
     vkCmdBindPipeline(gcmd,VK_PIPELINE_BIND_POINT_GRAPHICS,p->pipe);
     vkCmdBindDescriptorSets(gcmd,VK_PIPELINE_BIND_POINT_GRAPHICS,gpl,0,1,&set,1,&dyn);
     VkViewport vp={(float)q->vx,(float)q->vy+(float)q->vh,(float)q->vw,-(float)q->vh,q->z0,q->z1};
+    if(noflip){ vp.y=(float)q->vy; vp.height=(float)q->vh; }
     VkRect2D sc={{q->sx,q->sy},{q->sw,q->sh}};
     vkCmdSetViewport(gcmd,0,1,&vp); vkCmdSetScissor(gcmd,0,1,&sc);
     vkCmdSetBlendConstants(gcmd,q->blend); vkCmdSetLineWidth(gcmd,q->lw);

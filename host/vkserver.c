@@ -60,21 +60,27 @@
  *   21 IMAGE_WRITE: handle level face x y w h nbytes pixels (top row first).
  *   22 IMAGE_COPY: handle level face x y w h resident word_offset argb:
  *      copies the rectangle into a resident buffer (read it with OP_READ_RAW).
- *      argb=1 converts to B G R A bytes, one word per pixel.
+ *      argb=1 converts to B G R A bytes, one word per pixel.  argb=2 and 3
+ *      copy the depth (24 bit words) and the stencil (bytes) of a one-sample
+ *      depth+stencil image; IMAGE_WRITE takes them as face 0 and face 1.
+ *      Both need a D24S8 device.
  *   23 IMAGE_MIPMAP: handle.   24 IMAGE_FREE: handle.
  *   25 SAMPLER_CREATE: min mag (0 nearest,1 linear) mip(0 none,1 nearest,
  *      2 linear) wrapS wrapT wrapR (0 repeat,1 clamp,2 mirrored).
  *   26 SAMPLER_FREE: handle.
  *   27 PIPELINE_CREATE: see g_pipeline_new in vkdraw.h.  Equal payloads give
  *      the same handle, counted.   28 PIPELINE_FREE: handle.
- *   29 DRAW_BATCH: color level face depth(or ~0) clearbits(1|2|4) rgba[4]
+ *   29 DRAW_BATCH: color level face depth(or ~0) bits(clear 1|2|4; 8 no viewport flip) rgba[4]
  *      depth stencil rx ry rw rh ndraws; per draw:
  *        pipeline vx vy vw vh zmin zmax sx sy sw sh blend[4] sref_front
  *        sref_back line_width push[4] nvb {resident byte_offset}
  *        index_type(0,1=u16,2=u32) [resident byte_offset] ubytes uniform
  *        ntex {unit image sampler} first count instances
  *   Viewport and scissor use pixel coordinates with the origin at the top
- *   left; clip space +y is up (as in OpenGL), depth is 0..1.  Shader
+ *   left; clip space +y is up (as in OpenGL), depth is 0..1.  With bit 8 of a
+ *   batch clip space -y is up instead, for targets stored bottom row first;
+ *   winding is then mirrored and the client creates its pipelines with the
+ *   other front face.  Shader
  *   interface: vec4 inputs at locations 0..15, one uniform block at set 0
  *   binding 0 (up to 16384 bytes), combined image samplers at bindings 1..16,
  *   colour at location 0, a push constant vec4 at offset 0.  The modules are
